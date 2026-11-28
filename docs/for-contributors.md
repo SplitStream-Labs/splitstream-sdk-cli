@@ -15,8 +15,9 @@ With `--contributor`, status reads the vault and reports:
 
 - **claimable in vault** — your credit balance, from `get_balance`.
 - **vesting** — the schedule from `get_vesting`, or `none`.
-- **pending claimable cycles** — cycles whose root is posted and which you have
-  not claimed yet.
+- **pending claimable cycles** — cycles whose root is posted, whose 24-hour
+  challenge window has elapsed, and which you have not claimed yet.
+- **cycles in challenge window** — posted cycles that are not claimable yet.
 - **already claimed cycles** — cycles where `has_claimed` is already true.
 
 Add `--json` for machine-readable output, or `--cycles <n>` to widen the range.
@@ -52,9 +53,16 @@ merged into one transaction. Pass `--no-withdraw` to stop after `credit_claim`.
    to the published `merkleRoot`. If they disagree it refuses to submit, because
    the proof would burn a fee and fail on-chain. `--force` overrides that, prints
    a warning, and should only be used when you are certain.
-3. It checks `has_claimed` for your cycle and address, and stops before signing
+3. It reads `get_cycle_info` and compares the manifest root with the root the
+   vault actually stored. A stale manifest (for example one whose root was
+   challenged and replaced) is refused before signing.
+4. It checks the **24-hour challenge window**. A posted root is not claimable
+   until 24 hours after it was posted, so the command reports when claims open
+   and refuses to submit early instead of paying a fee for a guaranteed
+   `ClaimsNotYetOpen` failure. `--force` overrides this too.
+5. It checks `has_claimed` for your cycle and address, and stops before signing
    if you have already claimed.
-4. It asks you to confirm, unless you pass `-y, --yes`.
+6. It asks you to confirm, unless you pass `-y, --yes`.
 
 ## Signing
 

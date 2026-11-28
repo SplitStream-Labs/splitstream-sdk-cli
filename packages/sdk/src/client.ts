@@ -10,7 +10,7 @@ import {
 } from '@stellar/stellar-sdk';
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
-import { parseVesting, type VestingInfo } from './types.js';
+import { parseCycleInfo, parseVesting, type CycleInfo, type VestingInfo } from './types.js';
 import {
   addressToScVal,
   findContractErrorCode,
@@ -19,18 +19,20 @@ import {
   proofToScVal,
   scValToBigInt,
   scValToBool,
-  scValToHexOrNull,
   scValToNativeValue,
-  u32ToScVal,
+  u64ToScVal,
   xdr,
 } from './xdr.js';
 
 /** Vault contract entrypoint names. Kept together so they are easy to audit. */
 export const VAULT_METHODS = {
   getBalance: 'get_balance',
-  getCycleRoot: 'get_cycle_root',
+  getCycleInfo: 'get_cycle_info',
   hasClaimed: 'has_claimed',
   getVesting: 'get_vesting',
+  getTotalCredited: 'get_total_credited',
+  getVestingReserved: 'get_vesting_reserved',
+  getAvailableFunds: 'get_available_funds',
   creditClaim: 'credit_claim',
   withdraw: 'withdraw',
   claimVested: 'claim_vested',
@@ -198,16 +200,26 @@ export class SplitStreamClient {
     return scValToBigInt(retval, 'get_balance');
   }
 
-  /** Published Merkle root for `cycleId`, lowercase hex, or `null` if unposted. */
-  async getCycleRoot(cycleId: number): Promise<string | null> {
+  /**
+   * Challenge-window state for `cycleId`, or `null` if no root is posted.
+   *
+   * `splitstream-core` exposes `get_cycle_info(u64) -> Option<CycleInfo>`; the
+   * old `get_cycle_root` entrypoint does not exist on the deployed vault.
+   */
+  async getCycleInfo(cycleId: number): Promise<CycleInfo | null> {
     const retval = await this.simulateRead(
       this.vault,
-      VAULT_METHODS.getCycleRoot,
-      [u32ToScVal(cycleId)],
-      `cycle ${cycleId} root`,
+      VAULT_METHODS.getCycleInfo,
+      [u64ToScVal(cycleId)],
+      `cycle ${cycleId} info`,
     );
     if (isVoidScVal(retval)) return null;
-    return scValToHexOrNull(retval, 'get_cycle_root');
+    return parseCycleInfo(scValToNativeValue(retval), cycleId);
+  }
+
+  /** Published Merkle root for `cycleId`, lowercase hex, or `null` if unposted. */
+  async getCycleRoot(cycleId: number): Promise<string | null> {
+    return (await this.getCycleInfo(cycleId))?.root ?? null;
   }
 
   /** Whether `contributor` has already pulled their `cycleId` allocation. */
@@ -216,7 +228,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.hasClaimed,
-      [u32ToScVal(cycleId), addressToScVal(contributor)],
+      [u64ToScVal(cycleId), addressToScVal(contributor)],
       `claim status of ${contributor} for cycle ${cycleId}`,
     );
     return scValToBool(retval, 'has_claimed');
@@ -251,17 +263,55 @@ export class SplitStreamClient {
   }
 
   /**
-   * The vault's own token balance - i.e. the reserve still available for
-   * future cycles. Read straight from the token contract.
+   * The vault's own token balance. This is the total on hand, not free funds:
+   * it includes balances already credited to contributors and unvested
+   * schedules. Use {@link getAvailableFunds} for the unencumbered amount.
    */
   async getReserveBalance(): Promise<bigint> {
     const retval = await this.simulateRead(
       this.token,
       TOKEN_METHODS.balance,
       [addressToScVal(this.vaultContractId)],
-      'vault reserve balance',
+      'vault token balance',
     );
     return scValToBigInt(retval, 'token.balance(vault)');
+  }
+
+  /** Sum of every contributor's outstanding pull-payment balance. */
+  async getTotalCredited(): Promise<bigint> {
+    const retval = await this.simulateRead(
+      this.vault,
+      VAULT_METHODS.getTotalCredited,
+      [],
+      'total credited balance',
+    );
+    return scValToBigInt(retval, 'get_total_credited');
+  }
+
+  /** Amount still owed under vesting schedules (`sum(total - claimed)`). */
+  async getVestingReserved(): Promise<bigint> {
+    const retval = await this.simulateRead(
+      this.vault,
+      VAULT_METHODS.getVestingReserved,
+      [],
+      'vesting liability',
+    );
+    return scValToBigInt(retval, 'get_vesting_reserved');
+  }
+
+  /**
+   * Tokens the vault controls above its liabilities - the most a sweep can
+   * move. Read from the vault, which computes `balance - (credited + vesting)`
+   * on-ledger rather than trusting a client-side subtraction.
+   */
+  async getAvailableFunds(): Promise<bigint> {
+    const retval = await this.simulateRead(
+      this.vault,
+      VAULT_METHODS.getAvailableFunds,
+      [],
+      'available funds',
+    );
+    return scValToBigInt(retval, 'get_available_funds');
   }
 
   // ------------------------------------------------- unsigned transactions
@@ -327,7 +377,7 @@ export class SplitStreamClient {
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.creditClaim,
-      [addressToScVal(contributor), u32ToScVal(cycleId), i128ToScVal(amount), proofToScVal(proof)],
+      [addressToScVal(contributor), u64ToScVal(cycleId), i128ToScVal(amount), proofToScVal(proof)],
       `credit_claim for cycle ${cycleId}`,
     );
   }

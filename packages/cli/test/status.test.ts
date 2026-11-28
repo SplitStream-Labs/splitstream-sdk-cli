@@ -1,4 +1,8 @@
-import { SplitStreamClient } from '@splitstream/sdk';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -18,6 +22,17 @@ import {
 
 const ROOT_3 = 'ab'.repeat(32);
 
+/** A posted cycle whose 24h challenge window has long elapsed. */
+const INFO_3: CycleInfo = {
+  cycleId: 3,
+  root: ROOT_3,
+  totalAmount: 100_000_000n,
+  postedAt: 1_700_000_000n,
+  claimsStarted: false,
+  replaced: false,
+  claimsOpenAt: 1_700_086_400n,
+};
+
 /**
  * Only the methods `status` calls are implemented, and the cast is deliberate:
  * the point of these tests is the command's decisions, not the RPC plumbing
@@ -27,7 +42,10 @@ function fakeClient(overrides: Record<string, unknown> = {}): SplitStreamClient 
   return {
     getTokenDecimals: async () => 7,
     getReserveBalance: async () => 5_000_000_000n,
-    getCycleRoot: async (cycleId: number) => (cycleId === 3 ? ROOT_3 : null),
+    getTotalCredited: async () => 12_345_678n,
+    getVestingReserved: async () => 9_000_000n,
+    getAvailableFunds: async () => 4_978_654_322n,
+    getCycleInfo: async (cycleId: number) => (cycleId === 3 ? INFO_3 : null),
     hasClaimed: async (cycleId: number, address: string) => cycleId === 3 && address === ADDRESS_A,
     getBalance: async () => 12_345_678n,
     getVesting: async () => ({
@@ -77,9 +95,13 @@ describe('collectStatus', () => {
     expect(result.network).toBe('testnet');
     expect(result.tokenDecimals).toBe(7);
     expect(result.reserveBalance).toBe(5_000_000_000n);
-    expect(result.cycles).toEqual([{ cycleId: 3, root: ROOT_3, hasClaimed: null }]);
+    expect(result.availableFunds).toBe(4_978_654_322n);
+    expect(result.totalCredited).toBe(12_345_678n);
+    expect(result.vestingReserved).toBe(9_000_000n);
+    expect(result.cycles).toEqual([{ cycleId: 3, info: INFO_3, hasClaimed: null }]);
     expect(result.contributor).toBeNull();
     expect(result.manifest?.contributorCount).toBe(3);
+    expect(result.manifestError).toBeNull();
   });
 
   it('adds the contributor position and splits claimed from pending cycles', async () => {
@@ -90,6 +112,7 @@ describe('collectStatus', () => {
     expect(result.contributor?.balance).toBe(12_345_678n);
     expect(result.contributor?.claimedCycles).toEqual([3]);
     expect(result.contributor?.pendingCycles).toEqual([]);
+    expect(result.contributor?.challengeCycles).toEqual([]);
     expect(result.contributor?.vesting?.startLedger).toBe(100);
   });
 
@@ -98,6 +121,20 @@ describe('collectStatus', () => {
     const result = await collectStatus(client, { cycle: '3', contributor: ADDRESS_STRANGER }, META);
     expect(result.contributor?.pendingCycles).toEqual([3]);
     expect(result.contributor?.claimedCycles).toEqual([]);
+  });
+
+  it('separates cycles still inside the 24h challenge window from claimable ones', async () => {
+    const future = BigInt(Math.floor(Date.now() / 1000) + 3_600);
+    const client = fakeClient({
+      getCycleInfo: async (cycleId: number) =>
+        cycleId === 3
+          ? { ...INFO_3, postedAt: future, claimsOpenAt: future + 86_400n }
+          : null,
+      hasClaimed: async () => false,
+    });
+    const result = await collectStatus(client, { cycle: '3', contributor: ADDRESS_A }, META);
+    expect(result.contributor?.pendingCycles).toEqual([]);
+    expect(result.contributor?.challengeCycles).toEqual([3]);
   });
 
   it('does not query claim status for a contributor when no root is posted', async () => {
@@ -111,6 +148,7 @@ describe('collectStatus', () => {
     const result = await collectStatus(client, { cycle: '9', contributor: ADDRESS_A }, META);
     expect(called).toBe(false);
     expect(result.cycles[0]?.hasClaimed).toBeNull();
+    expect(result.cycles[0]?.info).toBeNull();
   });
 
   it('treats a missing manifest as "no extra context" rather than an error', async () => {
@@ -120,6 +158,18 @@ describe('collectStatus', () => {
       META,
     );
     expect(result.manifest).toBeNull();
+    expect(result.manifestError).toBeNull();
+  });
+
+  it('surfaces a malformed manifest instead of pretending it is missing', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'splitstream-bad-manifest-'));
+    const path = join(directory, 'cycle-3.json');
+    writeFileSync(path, '{"cycleId": 3, "entries": "not-an-array"}', 'utf8');
+
+    const result = await collectStatus(fakeClient(), { cycle: '3', manifest: path }, META);
+
+    expect(result.manifest).toBeNull();
+    expect(result.manifestError).toMatch(/entries must be an array/);
   });
 });
 
@@ -132,6 +182,14 @@ describe('serializeStatus', () => {
     );
     const parsed = JSON.parse(serializeStatus(result)) as Record<string, unknown>;
     expect(parsed.reserveBalance).toBe('5000000000');
+    expect(parsed.availableFunds).toBe('4978654322');
+    expect(parsed.totalCredited).toBe('12345678');
+    expect(parsed.vestingReserved).toBe('9000000');
+
+    const cycles = parsed.cycles as Array<Record<string, unknown>>;
+    const info = cycles[0]?.info as Record<string, unknown>;
+    expect(info.totalAmount).toBe('100000000');
+    expect(info.claimsOpenAt).toBe('1700086400');
 
     const contributor = parsed.contributor as Record<string, unknown>;
     expect(contributor.balance).toBe('12345678');

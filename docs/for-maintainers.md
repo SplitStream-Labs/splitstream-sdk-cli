@@ -91,9 +91,10 @@ issues closed, the dust note when the pool does not divide evenly, and a
 
 ## Inspect the vault
 
-Without `--contributor`, `status` is the maintainer view: the vault's unallocated
-reserve, recent cycle roots, and — when a manifest is available locally — the
-last cycle's distribution summary.
+Without `--contributor`, `status` is the maintainer view: the vault's token
+balance split into credited, vesting and sweepable funds, recent cycle records
+(including whether each root is still in its 24-hour challenge window), and —
+when a manifest is available locally — the last cycle's distribution summary.
 
 ```bash
 splitstream status --cycles 10

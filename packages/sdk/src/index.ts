@@ -23,10 +23,13 @@ export {
 
 // --- domain types and parsers ----------------------------------------------
 export {
+  CLAIM_CHALLENGE_WINDOW_SECS,
   ManifestParseError,
   findManifestEntry,
+  isClaimWindowOpen,
   isValidContractId,
   isValidStellarAddress,
+  parseCycleInfo,
   parseManifest,
   parseVesting,
   type CycleInfo,
@@ -88,6 +91,7 @@ export {
   scValToHexOrNull,
   scValToNativeValue,
   u32ToScVal,
+  u64ToScVal,
   xdr,
 } from './xdr.js';
 

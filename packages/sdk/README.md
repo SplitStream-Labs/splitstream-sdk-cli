@@ -29,9 +29,11 @@ const client = new SplitStreamClient({
 });
 
 const balance = await client.getBalance(address);   // bigint, base units
+const info = await client.getCycleInfo(3);          // CycleInfo, or null if unposted
 const root = await client.getCycleRoot(3);          // lowercase hex, or null
 const claimed = await client.hasClaimed(3, address);
 const decimals = await client.getTokenDecimals();   // read from the token contract
+const free = await client.getAvailableFunds();      // balance - liabilities
 
 const tx = await client.buildClaimTx(address, 3, amount, proof); // unsigned
 const signedXdr = await myWallet.sign(tx);                       // you sign it
@@ -59,11 +61,17 @@ Reads are read-only simulations. They need no funded account.
 | Method | Returns |
 | --- | --- |
 | `getBalance(contributor)` | Claimable balance in the vault, in base units |
+| `getCycleInfo(cycleId)` | The vault's `CycleInfo` (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), or `null` if unposted |
 | `getCycleRoot(cycleId)` | Published Merkle root, lowercase hex, or `null` if unposted |
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
-| `getReserveBalance()` | The vault's own token balance, reserved for future cycles |
+| `getReserveBalance()` | The vault's total token balance, including credited and vesting liabilities |
+| `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
+| `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
+| `getAvailableFunds()` | Tokens above both liabilities — the most a sweep can move |
+
+Cycle ids are `u64` on-chain and the client encodes them that way. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
 
 ### Unsigned transactions
 

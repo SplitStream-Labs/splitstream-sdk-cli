@@ -14,6 +14,7 @@ import {
   scValToHexOrNull,
   scValToNativeValue,
   u32ToScVal,
+  u64ToScVal,
 } from '../src/index.js';
 import { ADDRESS_A } from './fixtures.js';
 
@@ -41,10 +42,20 @@ describe('address and integer encoding', () => {
     expect(scValToBigInt(encoded, 'test')).toBe(amount);
   });
 
-  it('rejects a non-u32 cycle id', () => {
+  it('rejects a non-u32 value', () => {
     expect(() => u32ToScVal(-1)).toThrow(SplitStreamError);
     expect(() => u32ToScVal(1.5)).toThrow(SplitStreamError);
     expect(() => u32ToScVal(2 ** 33)).toThrow(SplitStreamError);
+  });
+
+  it('encodes cycle ids as u64, the type splitstream-core declares', () => {
+    expect(u64ToScVal(0).type).toBe('scvU64');
+    expect(u64ToScVal(7).type).toBe('scvU64');
+    expect(u64ToScVal(0xffffffffn).type).toBe('scvU64');
+    expect(u64ToScVal(0x1_0000_0000n).type).toBe('scvU64');
+    expect(() => u64ToScVal(-1)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(1.5)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(2n ** 64n)).toThrow(SplitStreamError);
   });
 
   it('decodes booleans and rejects mismatched types', () => {

@@ -48,6 +48,8 @@ npm install
 npm run build       # builds the SDK, then the CLI
 npm run typecheck   # type-checks both workspaces without emitting
 npm test            # runs both workspaces' vitest suites
+# Live Testnet smoke test (off by default; free reads only, nothing is signed)
+SPLITSTREAM_TESTNET_E2E=1 npm test -w @splitstream/sdk
 ```
 
 Run the CLI straight from the build output:

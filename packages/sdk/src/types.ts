@@ -73,12 +73,100 @@ export interface Manifest {
   readonly merkleRoot: string;
 }
 
-/** Result of a single contributor's `has_claimed` lookup. */
+/** Challenge window before a posted cycle root becomes claimable, in seconds. */
+export const CLAIM_CHALLENGE_WINDOW_SECS = 86_400n;
+
+/**
+ * The vault's `CycleInfo` record, decoded from `get_cycle_info`.
+ *
+ * Mirrors `splitstream-core`'s `CycleInfo` exactly: a posted root is not
+ * claimable until `CLAIM_CHALLENGE_WINDOW_SECS` have elapsed since `postedAt`,
+ * and the first successful claim sets `claimsStarted`, which finalizes it.
+ */
 export interface CycleInfo {
+  /** Cycle id the record was read for. */
   readonly cycleId: number;
-  /** Merkle root for the cycle, lowercase hex, or `null` if not posted. */
-  readonly root: string | null;
-  readonly hasClaimed: boolean;
+  /** Merkle root for the cycle, lowercase hex. */
+  readonly root: string;
+  /** Total amount the manifest allocates for this cycle, in base units. */
+  readonly totalAmount: bigint;
+  /** Unix timestamp (seconds) the root was posted. */
+  readonly postedAt: bigint;
+  /** True after the first successful `credit_claim`; locks out replacement. */
+  readonly claimsStarted: boolean;
+  /** True once the root has been challenged and replaced (one replacement max). */
+  readonly replaced: boolean;
+  /** Unix timestamp (seconds) at which claims open: `postedAt + 86_400`. */
+  readonly claimsOpenAt: bigint;
+}
+
+/**
+ * True once the challenge window has elapsed (or a claim has already started).
+ *
+ * @param nowSeconds - current Unix time; defaults to the local clock, which is
+ * the caller's best approximation of ledger time. The contract remains the
+ * authority and returns `ClaimsNotYetOpen` before the window closes.
+ */
+export function isClaimWindowOpen(
+  info: CycleInfo,
+  nowSeconds: bigint = BigInt(Math.floor(Date.now() / 1000)),
+): boolean {
+  return info.claimsStarted || nowSeconds >= info.claimsOpenAt;
+}
+
+/**
+ * Decodes the `Option<CycleInfo>` returned by `get_cycle_info`.
+ *
+ * Accepts the map/struct form Soroban decodes contract types into (snake_case
+ * or camelCase keys), and returns `null` for a cycle that has not been posted.
+ */
+export function parseCycleInfo(value: unknown, cycleId: number): CycleInfo | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
+    return null;
+  }
+
+  if (value instanceof Map) {
+    return parseCycleInfo(Object.fromEntries(value), cycleId);
+  }
+
+  const record = asRecord(value, 'get_cycle_info result');
+  const root = pick(record, ['root']);
+  const total = pick(record, ['totalAmount', 'total_amount', 'total']);
+  const postedAt = pick(record, ['postedAt', 'posted_at']);
+  const claimsStarted = pick(record, ['claimsStarted', 'claims_started']);
+  const replaced = pick(record, ['replaced']);
+
+  if (root === undefined || total === undefined || postedAt === undefined) {
+    throw new ManifestParseError(
+      'get_cycle_info returned a record without root, total_amount and posted_at',
+    );
+  }
+
+  const rootHex =
+    root instanceof Uint8Array
+      ? Array.from(root, (byte) => byte.toString(16).padStart(2, '0')).join('')
+      : typeof root === 'string'
+        ? root.toLowerCase().replace(/^0x/, '')
+        : '';
+  if (!/^[0-9a-f]{64}$/.test(rootHex)) {
+    throw new ManifestParseError('get_cycle_info returned a root that is not 32 bytes');
+  }
+
+  const postedAtValue = asBigIntAmount(postedAt, 'cycle.postedAt');
+  if (postedAtValue < 0n) {
+    throw new ManifestParseError('get_cycle_info returned a negative posted_at');
+  }
+
+  return {
+    cycleId,
+    root: rootHex,
+    totalAmount: asBigIntAmount(total, 'cycle.totalAmount'),
+    postedAt: postedAtValue,
+    claimsStarted: claimsStarted === true,
+    replaced: replaced === true,
+    claimsOpenAt: postedAtValue + CLAIM_CHALLENGE_WINDOW_SECS,
+  };
 }
 
 /** Vesting schedule as returned by the vault's `get_vesting`. */

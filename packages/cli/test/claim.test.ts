@@ -30,6 +30,10 @@ interface FakeClientOptions {
   alreadyClaimed?: boolean;
   /** Address the fake client pretends to serve. */
   contributor?: string;
+  /** Root the fake vault has stored; defaults to the fixture manifest's root. */
+  onChainRoot?: string | null;
+  /** Unix time the fake cycle was posted; defaults to well outside the window. */
+  postedAt?: bigint;
 }
 
 function fakeClient(options: FakeClientOptions = {}) {
@@ -37,8 +41,23 @@ function fakeClient(options: FakeClientOptions = {}) {
   const submitted: string[] = [];
   const contributor = options.contributor ?? ADDRESS_A;
 
+  const onChainRoot = options.onChainRoot === undefined ? fixtureRoot() : options.onChainRoot;
+  const postedAt = options.postedAt ?? 1_700_000_000n;
+
   const client = {
     getTokenDecimals: async () => 7,
+    getCycleInfo: async (cycleId: number) =>
+      onChainRoot === null
+        ? null
+        : {
+            cycleId,
+            root: onChainRoot,
+            totalAmount: 100_000_000n,
+            postedAt,
+            claimsStarted: false,
+            replaced: false,
+            claimsOpenAt: postedAt + 86_400n,
+          },
     hasClaimed: async () => options.alreadyClaimed ?? false,
     buildClaimTx: async () => {
       built.push('credit_claim');
@@ -175,6 +194,41 @@ describe('runClaim', () => {
     expect(submitted).toHaveLength(1);
     expect(output()).toContain('MISMATCH');
     expect(output()).toContain('--force');
+  });
+
+  it('refuses to claim a cycle that has not been posted on-chain', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({ onChainRoot: null });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/has no posted root on-chain/);
+    expect(built).toEqual([]);
+  });
+
+  it('refuses a proof against a root the vault has replaced', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({ onChainRoot: 'ff'.repeat(32) });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/on-chain root .* does not match the manifest root/);
+    expect(built).toEqual([]);
+  });
+
+  it('refuses to pay a fee during the 24h challenge window', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({
+      postedAt: BigInt(Math.floor(Date.now() / 1000) + 3_600),
+    });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/24-hour challenge window/);
+    expect(built).toEqual([]);
   });
 
   it('exits before signing when the cycle was already claimed', async () => {

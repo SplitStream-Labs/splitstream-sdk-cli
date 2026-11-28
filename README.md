@@ -19,7 +19,7 @@ Client tooling for SplitStream, the pro-rata contributor payout vault on Stellar
 ![License](https://img.shields.io/github/license/SplitStream-Labs/splitstream-sdk-cli)
 [![npm](https://img.shields.io/npm/v/@splitstream/sdk)](https://www.npmjs.com/package/@splitstream/sdk)
 
-[SDK on npm](https://www.npmjs.com/package/@splitstream/sdk) · [Docs](https://splitstream.gitbook.io/splitstream-sdk-cli/) · [Testnet Explorer](https://stellar.expert/explorer/testnet/contract/CCC2LP2LOYZOLA2JW4C4K7JMR3TRJZIKHDSQYSFJ3R3MCDJLVBT3PZOC) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[SDK on npm](https://www.npmjs.com/package/@splitstream/sdk) · [Docs](https://splitstream.gitbook.io/splitstream-sdk-cli/) · [Testnet Explorer](https://stellar.expert/explorer/testnet/contract/CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## What it is
 
@@ -69,7 +69,9 @@ Claiming is a two-step pull payment:
 
 They are always two separately signed transactions, and `splitstream claim` offers the second one explicitly rather than merging them.
 
-Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly.
+Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly. It also compares the manifest root with the root the vault actually stored via `get_cycle_info`, and refuses a stale manifest whose root was challenged and replaced.
+
+A posted root is **not immediately claimable**: `splitstream-core` gives maintainers a fixed 24-hour (`86_400s`) challenge window in which a bad root can be replaced once. `credit_claim` rejects early claims with `ClaimsNotYetOpen`; the CLI surfaces the window and refuses to burn a fee inside it unless `--force` is passed.
 
 ### Cycles and manifests
 
@@ -140,17 +142,20 @@ const client = new SplitStreamClient({
 });
 
 const balance = await client.getBalance(address);      // bigint, base units
+const info = await client.getCycleInfo(3);             // CycleInfo, or null if unposted
 const root = await client.getCycleRoot(3);             // lowercase hex, or null
 const claimed = await client.hasClaimed(3, address);
 const decimals = await client.getTokenDecimals();      // from the token contract
+const free = await client.getAvailableFunds();         // token balance - liabilities
 
 const tx = await client.buildClaimTx(address, 3, amount, proof); // unsigned
 const signedXdr = await myWallet.sign(tx);                        // you sign it
 const { hash } = await client.submitSigned(signedXdr);
 ```
 
-Reads: `getBalance`, `getCycleRoot`, `hasClaimed`, `getVesting`, `getTokenDecimals`, `getReserveBalance`.
+Reads: `getBalance`, `getCycleInfo`, `getCycleRoot`, `hasClaimed`, `getVesting`, `getTokenDecimals`, `getReserveBalance`, `getTotalCredited`, `getVestingReserved`, `getAvailableFunds`.
 Builds: `buildClaimTx`, `buildWithdrawTx`, `buildClaimVestedTx`.
+Cycle ids are `u64` on-chain and encoded as such; `getCycleInfo` decodes the vault's `CycleInfo` record (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), while `getCycleRoot` remains as a convenience alias.
 The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMerkleProof`, `computeMerkleRoot`), amount formatting (`formatTokenAmount`, `parseTokenAmount`), manifest parsing (`parseManifest`) and contract-error decoding (`SplitStreamError`).
 
 ## Command reference
@@ -292,8 +297,8 @@ Tree construction is a **sorted-pair Merkle tree**: at each level, children are 
 
 | | |
 |---|---|
-| Vault contract | `CCC2LP2LOYZOLA2JW4C4K7JMR3TRJZIKHDSQYSFJ3R3MCDJLVBT3PZOC` |
-| Explorer | https://stellar.expert/explorer/testnet/contract/CCC2LP2LOYZOLA2JW4C4K7JMR3TRJZIKHDSQYSFJ3R3MCDJLVBT3PZOC |
+| Vault contract | `CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT` |
+| Explorer | https://stellar.expert/explorer/testnet/contract/CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT |
 | Network | Test SDF Network ; September 2015 (Testnet) |
 
 ## Design decisions & known deviations
@@ -305,6 +310,7 @@ These are deliberate, documented decisions — each is called out where it bites
 - **`credit_claim` and `withdraw` are never merged into one transaction.** They are two separately signed calls, and `claim` offers the second explicitly.
 - **`claim` recomputes the Merkle root before signing** and refuses to submit when it disagrees with the published `merkleRoot`, because the proof would fail on-chain. `--force` overrides this and is reported loudly.
 - **`merkleRoot` is the canonical field**; `root` is accepted only as a read-compatibility alias.
+- **The client follows the deployed vault ABI, not an earlier draft of it.** Cycle ids are encoded as `u64`, the root is read with `get_cycle_info` (the old `get_cycle_root` no longer exists), and the 24-hour challenge window is part of the claim flow.
 - **`simulate` never touches the chain** and needs none of the chain variables.
 
 ## Contributing

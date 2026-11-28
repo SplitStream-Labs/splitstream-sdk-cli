@@ -66,7 +66,9 @@ network call.
 ## `splitstream status`
 
 Vault reserve, recent cycle distributions, and — with `--contributor` — a single
-contributor's balance, vesting and claimed/pending cycles.
+contributor's balance, vesting and claimed/pending/challenge-window cycles. The
+reserve block separates the token balance on hand from credited and vesting
+liabilities, and shows `get_available_funds` (the sweepable surplus).
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -94,14 +96,14 @@ transactions.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--cycle <id>` | **required** | Cycle to claim |
+| `--cycle <id>` | **required** | Cycle to claim (`u64` on-chain) |
 | `--manifest <path>` | — | Manifest file for the cycle |
 | `--repo <owner/name>` | — | Repository to fetch the manifest from |
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
 | `-y, --yes` | off | Skip the confirmation prompt |
-| `--force` | off | Proceed even if the manifest root does not match the recomputed tree |
+| `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
