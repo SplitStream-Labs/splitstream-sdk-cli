@@ -1,4 +1,4 @@
-import { formatTokenAmount, truncateAddress, type Manifest } from '@splitstream/sdk';
+import { formatTokenAmount, truncateAddress, type CycleInfo, type Manifest } from '@splitstream/sdk';
 import { writeFileSync } from 'node:fs';
 
 /**
@@ -41,6 +41,13 @@ export interface ReportInput {
   readonly generatedAt?: Date;
   /** stellar.expert account link for the vault, when the network is known. */
   readonly accountExplorerUrl?: string | null;
+  /**
+   * The cycle as stored by the vault, when it could be read. Used to check the
+   * manifest against the chain instead of trusting the manifest alone.
+   */
+  readonly cycleInfo?: CycleInfo | null;
+  /** Why {@link cycleInfo} is unavailable, when the read failed. */
+  readonly cycleInfoError?: string;
 }
 
 const TRUNCATION_LEADING = 6;
@@ -66,6 +73,8 @@ export function generateReport(input: ReportInput): string {
   const totalAllocated = sorted.reduce((sum, entry) => sum + entry.amount, 0n);
   const claimedCount = sorted.filter((entry) => entry.claimed).length;
 
+  const rootStatus = describeRootStatus(input);
+
   const lines: string[] = [];
 
   lines.push(`# SplitStream payout report - cycle ${manifest.cycleId}`);
@@ -86,7 +95,13 @@ export function generateReport(input: ReportInput): string {
   lines.push(
     `- **Dust remainder:** ${formatTokenAmount(manifest.dustRemainder, decimals)} ${unit}`,
   );
+  lines.push(`- **Root check:** ${rootStatus.summary}`);
   lines.push('');
+
+  if (rootStatus.warning !== null) {
+    lines.push(`> **Warning:** ${rootStatus.warning}`);
+    lines.push('');
+  }
 
   lines.push('## Allocations');
   lines.push('');
@@ -124,6 +139,50 @@ export function generateReport(input: ReportInput): string {
   }
 
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Compares the manifest root with the root the vault actually stores.
+ *
+ * A report is only evidence if its rows hash to the posted root, so a mismatch
+ * (or an unposted cycle) is called out in the report rather than silently
+ * printed as if the numbers were final.
+ */
+function describeRootStatus(input: ReportInput): { summary: string; warning: string | null } {
+  if (input.cycleInfoError !== undefined) {
+    return {
+      summary: 'not checked (the on-chain read failed)',
+      warning: `the vault could not be read, so the root was not verified: ${input.cycleInfoError}`,
+    };
+  }
+  if (input.cycleInfo === undefined) {
+    return { summary: 'not checked (no on-chain read requested)', warning: null };
+  }
+  if (input.cycleInfo === null) {
+    return {
+      summary: 'MISMATCH - cycle has no posted root on-chain',
+      warning:
+        `cycle ${input.manifest.cycleId} has no root posted on-chain. The allocations below come from ` +
+        'the manifest only and cannot be claimed until the root is relayed.',
+    };
+  }
+  if (input.cycleInfo.root !== input.manifest.merkleRoot) {
+    return {
+      summary: 'MISMATCH - manifest root differs from the on-chain root',
+      warning:
+        `the on-chain root is \`${input.cycleInfo.root}\` but the manifest says ` +
+        `\`${input.manifest.merkleRoot}\`. Claims built from this manifest would fail with InvalidProof. ` +
+        'Fetch the current manifest (the root may have been challenged and replaced) before relying on ' +
+        'this report.',
+    };
+  }
+  const challenge = input.cycleInfo.claimsStarted
+    ? 'root is final'
+    : `challenge window closes ${new Date(Number(input.cycleInfo.claimsOpenAt) * 1000).toISOString()}`;
+  return {
+    summary: `matches the on-chain root (\`${input.cycleInfo.root}\`, ${challenge})`,
+    warning: null,
+  };
 }
 
 /** Writes the report to disk. */

@@ -16,12 +16,27 @@ export function addressToScVal(address: string): xdr.ScVal {
   return nativeToScVal(address, { type: 'address' });
 }
 
-/** Encodes a `u32` argument (cycle ids, ledger numbers). */
+/** Encodes a `u32` argument (ledger numbers, basis points). */
 export function u32ToScVal(value: number): xdr.ScVal {
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     throw new SplitStreamError(`expected a u32, received ${value}`, { details: `value=${value}` });
   }
   return nativeToScVal(value, { type: 'u32' });
+}
+
+/**
+ * Encodes a `u64` argument. Cycle ids are `u64` in splitstream-core, not `u32`:
+ * encoding them as u32 produces a type mismatch at simulation time.
+ */
+export function u64ToScVal(value: number | bigint): xdr.ScVal {
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+    throw new SplitStreamError(`expected a u64, received a non-safe integer ${value}`);
+  }
+  const normalized = typeof value === 'bigint' ? value : BigInt(value);
+  if (normalized < 0n || normalized > 0xffffffffffffffffn) {
+    throw new SplitStreamError(`expected a u64, received ${normalized.toString()}`);
+  }
+  return nativeToScVal(normalized, { type: 'u64' });
 }
 
 /** Encodes an `i128` argument. Token amounts are always bigint. */

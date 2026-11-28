@@ -1,4 +1,11 @@
-import { SplitStreamClient, buildClaimProof, formatTokenAmount, truncateAddress } from '@splitstream/sdk';
+import {
+  SplitStreamClient,
+  buildClaimProof,
+  formatTokenAmount,
+  isClaimWindowOpen,
+  truncateAddress,
+  type CycleInfo,
+} from '@splitstream/sdk';
 import type { Command } from 'commander';
 import chalk from 'chalk';
 
@@ -54,6 +61,10 @@ export interface ClaimPlan {
   readonly computedRoot: string;
   readonly manifestRoot: string;
   readonly rootMatches: boolean;
+  /** The root actually stored by the vault for this cycle. */
+  readonly onChainRoot: string;
+  readonly onChainRootMatches: boolean;
+  readonly cycleInfo: CycleInfo;
   readonly manifestSource: string;
   readonly walletKind: WalletKind;
 }
@@ -111,6 +122,12 @@ async function submitTransaction(
   return result.hash;
 }
 
+function claimsOpenText(info: CycleInfo): string {
+  if (info.claimsStarted) return 'yes (a claim has already started) — root is final';
+  if (isClaimWindowOpen(info)) return 'yes';
+  return `no — challenge window ends ${new Date(Number(info.claimsOpenAt) * 1000).toISOString()}`;
+}
+
 function printHash(networkPassphrase: string, hash: string): void {
   const url = explorerTxUrl(networkPassphrase, hash);
   process.stdout.write(`${chalk.green('transaction')} ${hash}\n`);
@@ -158,7 +175,16 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
 
   const proof = buildClaimProof(loaded.manifest, claimant);
   const client = deps.client ?? new SplitStreamClient(chain);
-  const tokenDecimals = await client.getTokenDecimals();
+  const [tokenDecimals, cycleInfo] = await Promise.all([
+    client.getTokenDecimals(),
+    client.getCycleInfo(proof.cycleId),
+  ]);
+  if (cycleInfo === null) {
+    throw new Error(
+      `cycle ${proof.cycleId} has no posted root on-chain. A claim can only be proven against a ` +
+        'posted cycle; wait for splitstream-actions to relay it, or check --vault.',
+    );
+  }
 
   const plan: ClaimPlan = {
     chain,
@@ -171,6 +197,9 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     computedRoot: proof.computedRoot,
     manifestRoot: proof.manifestRoot,
     rootMatches: proof.rootMatches,
+    onChainRoot: cycleInfo.root,
+    onChainRootMatches: cycleInfo.root === proof.manifestRoot,
+    cycleInfo,
     manifestSource: loaded.source,
     walletKind: requestedWallet ?? 'local',
   };
@@ -187,6 +216,9 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
         ['recomputed root', plan.computedRoot],
         ['manifest root', plan.manifestRoot],
         ['root check', plan.rootMatches ? 'matches' : 'MISMATCH'],
+        ['on-chain root', plan.onChainRoot],
+        ['on-chain check', plan.onChainRootMatches ? 'matches' : 'MISMATCH'],
+        ['claims open', claimsOpenText(plan.cycleInfo)],
       ],
     )}\n`,
   );
@@ -200,6 +232,36 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
       );
     }
     process.stdout.write(warn('root mismatch ignored because --force was passed.\n'));
+  }
+
+  // The manifest being self-consistent is not enough: the vault verifies the
+  // proof against the root it stored. Catch that mismatch here, before paying a
+  // fee for a claim that cannot succeed.
+  if (!plan.onChainRootMatches) {
+    if (flags.force !== true) {
+      throw new Error(
+        `the cycle's on-chain root (${plan.onChainRoot}) does not match the manifest root ` +
+          `(${plan.manifestRoot}). This proof would fail with InvalidProof. The most likely cause is a ` +
+          'root that was challenged and replaced, or a stale manifest. Fetch the current manifest, or pass ' +
+          '--force only if you are certain.',
+      );
+    }
+    process.stdout.write(warn('on-chain root mismatch ignored because --force was passed.\n'));
+  }
+
+  // A posted root sits in a 24-hour challenge window before claims open. The
+  // contract is the authority, but refusing here avoids a guaranteed failure.
+  if (!isClaimWindowOpen(plan.cycleInfo) && flags.force !== true) {
+    throw new Error(
+      `cycle ${plan.cycleId} is still in its 24-hour challenge window; claims open at ` +
+        `${claimsOpenText(plan.cycleInfo)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
+        'Wait for the window to elapse, or pass --force to submit anyway.',
+    );
+  }
+  if (!isClaimWindowOpen(plan.cycleInfo)) {
+    process.stdout.write(
+      warn('challenge window is still open; submitting because --force was passed.\n'),
+    );
   }
 
   // Cheap early exit: if the cycle is already claimed, stop before signing.

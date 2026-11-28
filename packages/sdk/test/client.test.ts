@@ -88,6 +88,30 @@ function signedEnvelopeXdr(): string {
   return transaction.toEnvelope().toXdr('base64');
 }
 
+/** The real `CycleInfo` wire shape: a ScVal map with symbol keys. */
+function cycleInfoScVal(overrides: { root?: Uint8Array; total?: bigint; postedAt?: bigint } = {}): xdr.ScVal {
+  const root = overrides.root ?? new Uint8Array(32).fill(7);
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('root'), val: xdr.ScVal.scvBytes(root) }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('total_amount'),
+      val: nativeToScVal(overrides.total ?? 5_000_000_000n, { type: 'i128' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('posted_at'),
+      val: nativeToScVal(overrides.postedAt ?? 1_700_000_000n, { type: 'u64' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('claims_started'),
+      val: nativeToScVal(false, { type: 'bool' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('replaced'),
+      val: nativeToScVal(false, { type: 'bool' }),
+    }),
+  ]);
+}
+
 function simulationError(error: string): rpc.Api.SimulateTransactionResponse {
   return {
     _parsed: true,
@@ -122,17 +146,26 @@ describe('read methods', () => {
     expect(simulate).not.toHaveBeenCalled();
   });
 
-  it('returns null for an unposted cycle root', async () => {
+  it('returns null for an unposted cycle and keeps getCycleRoot compatible', async () => {
     const subject = client({
       simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
     });
+    await expect(subject.getCycleInfo(3)).resolves.toBeNull();
     await expect(subject.getCycleRoot(3)).resolves.toBeNull();
   });
 
-  it('hex-encodes a posted cycle root', async () => {
+  it('decodes get_cycle_info, including the challenge window', async () => {
     const subject = client({
-      simulateTransaction: async () =>
-        simulationSuccess(xdr.ScVal.scvBytes(new Uint8Array(32).fill(7))),
+      simulateTransaction: async () => simulationSuccess(cycleInfoScVal()),
+    });
+    await expect(subject.getCycleInfo(3)).resolves.toEqual({
+      cycleId: 3,
+      root: '07'.repeat(32),
+      totalAmount: 5_000_000_000n,
+      postedAt: 1_700_000_000n,
+      claimsStarted: false,
+      replaced: false,
+      claimsOpenAt: 1_700_086_400n,
     });
     await expect(subject.getCycleRoot(3)).resolves.toBe('07'.repeat(32));
   });
@@ -193,14 +226,35 @@ describe('read methods', () => {
     await expect(subject2.getReserveBalance()).resolves.toBe(reserve);
   });
 
+  it('reads the vault liability ledger and free funds', async () => {
+    const methods: string[] = [];
+    const subject = client({
+      simulateTransaction: async (tx) => {
+        const operation = tx.operations[0];
+        if (
+          operation?.type === 'invokeHostFunction' &&
+          operation.func.type === 'hostFunctionTypeInvokeContract'
+        ) {
+          methods.push(operation.func.invokeContract.functionName.toString());
+        }
+        return simulationSuccess(nativeToScVal(123_456n, { type: 'i128' }));
+      },
+    });
+
+    await expect(subject.getTotalCredited()).resolves.toBe(123_456n);
+    await expect(subject.getVestingReserved()).resolves.toBe(123_456n);
+    await expect(subject.getAvailableFunds()).resolves.toBe(123_456n);
+    expect(methods).toEqual(['get_total_credited', 'get_vesting_reserved', 'get_available_funds']);
+  });
+
   it('surfaces a contract error code from a failed simulation', async () => {
     const subject = client({
       simulateTransaction: async () =>
-        simulationError('HostError: Error(Contract, #8)\ncontract called trap'),
+        simulationError('HostError: Error(Contract, #7)\ncontract called trap'),
     });
     await expect(subject.getBalance(CONTRIBUTOR)).rejects.toMatchObject({
       name: 'SplitStreamError',
-      code: 8,
+      code: 7,
       codeName: 'InvalidProof',
     });
   });
@@ -225,6 +279,11 @@ describe('buildClaimTx', () => {
     }
     expect(operation.func.invokeContract.functionName.toString()).toBe('credit_claim');
     expect(operation.func.invokeContract.contractAddress.toXdr).toBeTypeOf('function');
+
+    // splitstream-core declares cycle_id as u64. A u32 here fails at
+    // simulation time, so the encoding is pinned explicitly.
+    const args = operation.func.invokeContract.args;
+    expect(args?.[1]?.type).toBe('scvU64');
 
     // The SDK never signs: no decorated signatures on the assembled tx.
     expect(tx.signatures).toHaveLength(0);
@@ -306,7 +365,7 @@ describe('submitSigned', () => {
         body: xdr.ContractEventBody.v0(
           new xdr.ContractEventV0({
             topics: [],
-            data: xdr.ScVal.scvError(xdr.ScError.sceContract(9)),
+            data: xdr.ScVal.scvError(xdr.ScError.sceContract(6)),
           }),
         ),
       }),
@@ -324,7 +383,7 @@ describe('submitSigned', () => {
     });
 
     await expect(subject.submitSigned(ENVELOPE)).rejects.toMatchObject({
-      code: 9,
+      code: 6,
       codeName: 'AlreadyClaimed',
     });
   });

@@ -48,11 +48,22 @@ funded account.
 | Method | Returns |
 | --- | --- |
 | `getBalance(contributor)` | Claimable balance in the vault, base units (`bigint`) |
+| `getCycleInfo(cycleId)` | The vault's `CycleInfo`, or `null` if unposted |
 | `getCycleRoot(cycleId)` | Published Merkle root, lowercase hex, or `null` if unposted |
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
-| `getReserveBalance()` | The vault's own token balance — the reserve for future cycles |
+| `getReserveBalance()` | The vault's total token balance, including liabilities |
+| `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
+| `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
+| `getAvailableFunds()` | Tokens above liabilities — the most `execute_sweep` can move |
+
+`CycleInfo` mirrors the on-chain record: `root`, `totalAmount`, `postedAt`,
+`claimsStarted`, `replaced` and the derived `claimsOpenAt` (`postedAt +
+86_400s`). A posted root is not claimable until that 24-hour challenge window
+elapses; `isClaimWindowOpen(info)` answers that question, and the contract
+remains the authority (`ClaimsNotYetOpen`). Cycle ids are `u64` and are encoded
+as `u64` by the client.
 
 Addresses are validated as `G...` accounts before a call is made. No read
 method enumerates contributors: the contract does not expose a contributor list.
@@ -105,16 +116,16 @@ in the same change that renumbers the contract: a stale table prints a
 
 | Code | Name | Code | Name |
 | ---: | --- | ---: | --- |
-| 1 | `NotInitialized` | 11 | `InvalidAmount` |
-| 2 | `AlreadyInitialized` | 12 | `Overflow` |
-| 3 | `Unauthorized` | 13 | `VestingNotFound` |
-| 4 | `Paused` | 14 | `VestingNotStarted` |
-| 5 | `CycleNotFound` | 15 | `VestingNotComplete` |
-| 6 | `CycleAlreadyPosted` | 16 | `InvalidContributor` |
-| 7 | `InvalidMerkleRoot` | 17 | `InvalidCycleId` |
-| 8 | `InvalidProof` | 18 | `ReentrancyDetected` |
-| 9 | `AlreadyClaimed` | 19 | `RootNotSet` |
-| 10 | `NothingToClaim` | 20 | `InsufficientReserve` |
+| 1 | `NotInitialized` | 11 | `NoSweepPending` |
+| 2 | `AlreadyInitialized` | 12 | `InvalidAmount` |
+| 3 | `Unauthorized` | 13 | `ClaimsNotYetOpen` |
+| 4 | `CycleAlreadyPosted` | 14 | `ChallengeWindowClosed` |
+| 5 | `CycleNotFound` | 15 | `RootAlreadyReplaced` |
+| 6 | `AlreadyClaimed` | 16 | `ClaimsAlreadyStarted` |
+| 7 | `InvalidProof` | 17 | `NoVestingSchedule` |
+| 8 | `InsufficientBalance` | 18 | `InsufficientFreeFunds` |
+| 9 | `InvalidShareTotal` | 19 | `CycleTotalExceeded` |
+| 10 | `SweepNotReady` | | |
 
 That table is a copy of the vault's enum, so it is owned by
 [splitstream-core] — not by this repo.
@@ -146,7 +157,8 @@ owned by [splitstream-actions] — see its
 reconstructs those proofs; it does not define them. `isValidStellarAddress`,
 `isValidContractId`, `parseVesting` and `findManifestEntry` are exported
 alongside the types (`Manifest`, `ManifestEntry`, `RawManifest`, `VestingInfo`,
-`CycleInfo`).
+`CycleInfo`), plus `parseCycleInfo`, `isClaimWindowOpen` and
+`CLAIM_CHALLENGE_WINDOW_SECS`.
 
 ## Merkle proofs
 
@@ -208,7 +220,7 @@ The byte helpers work on `Uint8Array` (never Node's `Buffer`):
 `ED25519_PUBLIC_KEY_BYTES` and `MERKLE_HASH_BYTES` constants.
 
 The XDR helpers keep the rest of the package out of the XDR classes:
-`addressToScVal`, `u32ToScVal`, `i128ToScVal`, `bytesToScVal`, `proofToScVal`,
+`addressToScVal`, `u32ToScVal`, `u64ToScVal`, `i128ToScVal`, `bytesToScVal`, `proofToScVal`,
 `scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToHexOrNull`,
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` rejects a sibling hash
 that is not a full 32 bytes locally, rather than letting the contract reject it.

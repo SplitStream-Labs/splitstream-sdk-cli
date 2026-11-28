@@ -2,14 +2,16 @@ import {
   SplitStreamClient,
   formatTokenAmount,
   formatTokenAmountWithSeparators,
+  isClaimWindowOpen,
   truncateAddress,
+  type CycleInfo,
   type Manifest,
   type VestingInfo,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
-import { discoverManifestCycleIds, loadManifest } from '../manifest.js';
+import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
 /**
@@ -37,8 +39,8 @@ export interface StatusFlags {
 
 export interface CycleStatus {
   readonly cycleId: number;
-  /** Lowercase hex, or null when the cycle has not been posted. */
-  readonly root: string | null;
+  /** Posted cycle record, or null when no root has been posted. */
+  readonly info: CycleInfo | null;
   /** Whether the queried contributor has claimed, or null without one. */
   readonly hasClaimed: boolean | null;
 }
@@ -49,7 +51,10 @@ export interface ContributorStatus {
   readonly balance: bigint;
   readonly vesting: VestingInfo | null;
   readonly claimedCycles: readonly number[];
+  /** Posted, unclaimed cycles whose challenge window has elapsed. */
   readonly pendingCycles: readonly number[];
+  /** Posted cycles still inside the 24h challenge window. */
+  readonly challengeCycles: readonly number[];
 }
 
 export interface ManifestSummary {
@@ -68,10 +73,17 @@ export interface StatusResult {
   readonly vaultContractId: string;
   readonly tokenContractId: string;
   readonly tokenDecimals: number;
+  /** Total token balance held by the vault, including liabilities. */
   readonly reserveBalance: bigint;
+  /** Tokens above credited balances and vesting liability. */
+  readonly availableFunds: bigint;
+  readonly totalCredited: bigint;
+  readonly vestingReserved: bigint;
   readonly cycles: readonly CycleStatus[];
   readonly contributor: ContributorStatus | null;
   readonly manifest: ManifestSummary | null;
+  /** A malformed manifest is reported, never mistaken for a missing one. */
+  readonly manifestError: string | null;
 }
 
 /**
@@ -113,16 +125,23 @@ export async function collectStatus(
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
 ): Promise<StatusResult> {
-  const tokenDecimals = await client.getTokenDecimals();
-  const reserveBalance = await client.getReserveBalance();
+  const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
+    await Promise.all([
+      client.getTokenDecimals(),
+      client.getReserveBalance(),
+      client.getAvailableFunds(),
+      client.getTotalCredited(),
+      client.getVestingReserved(),
+    ]);
   const cycleIds = resolveCycleIds(flags, cwd);
 
   const cycles: CycleStatus[] = [];
   for (const cycleId of cycleIds) {
-    const root = await client.getCycleRoot(cycleId);
+    // Cycle ids are u64 on-chain; the SDK encodes them as u64.
+    const info = await client.getCycleInfo(cycleId);
     const hasClaimed =
-      root !== null && flags.contributor ? await client.hasClaimed(cycleId, flags.contributor) : null;
-    cycles.push({ cycleId, root, hasClaimed });
+      info !== null && flags.contributor ? await client.hasClaimed(cycleId, flags.contributor) : null;
+    cycles.push({ cycleId, info, hasClaimed });
   }
 
   let contributor: ContributorStatus | null = null;
@@ -137,12 +156,22 @@ export async function collectStatus(
       vesting,
       claimedCycles: cycles.filter((entry) => entry.hasClaimed === true).map((entry) => entry.cycleId),
       pendingCycles: cycles
-        .filter((entry) => entry.root !== null && entry.hasClaimed === false)
+        .filter(
+          (entry) =>
+            entry.info !== null && entry.hasClaimed === false && isClaimWindowOpen(entry.info),
+        )
+        .map((entry) => entry.cycleId),
+      challengeCycles: cycles
+        .filter(
+          (entry) =>
+            entry.info !== null && entry.hasClaimed === false && !isClaimWindowOpen(entry.info),
+        )
         .map((entry) => entry.cycleId),
     };
   }
 
   let manifest: ManifestSummary | null = null;
+  let manifestError: string | null = null;
   try {
     const anchoredCycle = cycles[cycles.length - 1]?.cycleId ?? 0;
     const loaded = await loadManifest({
@@ -160,23 +189,39 @@ export async function collectStatus(
       dustRemainder: loaded.manifest.dustRemainder,
       manifest: loaded.manifest,
     };
-  } catch {
-    // A manifest is optional context, not a prerequisite for status.
-    manifest = null;
+  } catch (error) {
+    // A missing manifest is optional context. A manifest that exists but does
+    // not parse is a real signal (tampering, bad generation) and must surface.
+    if (!(error instanceof ManifestNotFoundError)) {
+      manifestError = error instanceof Error ? error.message : String(error);
+    }
   }
 
   return {
     ...meta,
     tokenDecimals,
     reserveBalance,
+    availableFunds,
+    totalCredited,
+    vestingReserved,
     cycles,
     contributor,
     manifest,
+    manifestError,
   };
 }
 
 function shortRoot(root: string | null): string {
   return root === null ? '-' : `${root.slice(0, 10)}...${root.slice(-8)}`;
+}
+
+/** One-word state of a posted cycle, including the challenge window. */
+export function cycleStatusText(cycle: CycleStatus): string {
+  if (cycle.info === null) return 'not posted';
+  if (cycle.info.claimsStarted) return 'claims started';
+  if (isClaimWindowOpen(cycle.info)) return 'claims open';
+  const opensAt = new Date(Number(cycle.info.claimsOpenAt) * 1000).toISOString();
+  return `challenge window (opens ${opensAt})`;
 }
 
 export function printStatus(result: StatusResult): void {
@@ -191,7 +236,10 @@ export function printStatus(result: StatusResult): void {
     `${heading('Vault reserve')}\n${renderTable(
       ['metric', 'value'],
       [
-        ['unallocated reserve', formatTokenAmountWithSeparators(result.reserveBalance, decimals)],
+        ['token balance (on hand)', formatTokenAmountWithSeparators(result.reserveBalance, decimals)],
+        ['credited to contributors', formatTokenAmountWithSeparators(result.totalCredited, decimals)],
+        ['vesting liability', formatTokenAmountWithSeparators(result.vestingReserved, decimals)],
+        ['available funds (sweepable)', formatTokenAmountWithSeparators(result.availableFunds, decimals)],
         ['token decimals', String(decimals)],
       ],
     )}\n\n`,
@@ -206,13 +254,19 @@ export function printStatus(result: StatusResult): void {
         ['cycle', 'status', 'root', ...(result.contributor ? ['claimed'] : [])],
         result.cycles.map((cycle) => [
           String(cycle.cycleId),
-          cycle.root === null ? 'not posted' : 'posted',
-          shortRoot(cycle.root),
+          cycleStatusText(cycle),
+          shortRoot(cycle.info?.root ?? null),
           ...(result.contributor
             ? [cycle.hasClaimed === null ? '-' : cycle.hasClaimed ? 'yes' : 'no']
             : []),
         ]),
-      )}\n\n`,
+      )}\n`,
+    );
+    process.stdout.write(
+      note(
+        'A posted root is not claimable until its 24-hour challenge window elapses; ' +
+          'the contract enforces this and rejects early claims with ClaimsNotYetOpen.\n\n',
+      ),
     );
   }
 
@@ -236,6 +290,12 @@ export function printStatus(result: StatusResult): void {
             result.contributor.pendingCycles.length === 0
               ? 'none'
               : result.contributor.pendingCycles.join(', '),
+          ],
+          [
+            'cycles in challenge window',
+            result.contributor.challengeCycles.length === 0
+              ? 'none'
+              : result.contributor.challengeCycles.join(', '),
           ],
           [
             'already claimed cycles',
@@ -266,6 +326,12 @@ export function printStatus(result: StatusResult): void {
         `Run \`splitstream report --cycle ${result.manifest.cycleId} --manifest <path>\` for the per-contributor breakdown.\n\n`,
       ),
     );
+  } else if (result.manifestError !== null) {
+    process.stdout.write(
+      warn(
+        `the manifest was found but could not be parsed, so only chain state is shown: ${result.manifestError}`,
+      ) + '\n',
+    );
   } else {
     process.stdout.write(
       warn(
@@ -282,6 +348,23 @@ export function serializeStatus(result: StatusResult): string {
     {
       ...result,
       reserveBalance: result.reserveBalance.toString(),
+      availableFunds: result.availableFunds.toString(),
+      totalCredited: result.totalCredited.toString(),
+      vestingReserved: result.vestingReserved.toString(),
+      cycles: result.cycles.map((cycle) => ({
+        cycleId: cycle.cycleId,
+        hasClaimed: cycle.hasClaimed,
+        info: cycle.info
+          ? {
+              root: cycle.info.root,
+              totalAmount: cycle.info.totalAmount.toString(),
+              postedAt: cycle.info.postedAt.toString(),
+              claimsOpenAt: cycle.info.claimsOpenAt.toString(),
+              claimsStarted: cycle.info.claimsStarted,
+              replaced: cycle.info.replaced,
+            }
+          : null,
+      })),
       manifest: result.manifest
         ? {
             source: result.manifest.source,

@@ -3,7 +3,7 @@ import type { Command } from 'commander';
 
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
-import { heading, note } from '../output.js';
+import { heading, note, warn } from '../output.js';
 import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
@@ -91,6 +91,33 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
   // Token decimals are a property of the token contract, never the manifest.
   const tokenDecimals = await client.getTokenDecimals();
 
+  // Compare the manifest with the chain. A report built from a stale manifest
+  // looks authoritative but describes allocations that cannot be claimed.
+  let cycleInfo: Awaited<ReturnType<SplitStreamClient['getCycleInfo']>> = null;
+  let cycleInfoError: string | undefined;
+  try {
+    cycleInfo = await client.getCycleInfo(cycleId);
+  } catch (error) {
+    cycleInfoError = error instanceof Error ? error.message : String(error);
+  }
+  const rootSummary =
+    cycleInfoError !== undefined
+      ? 'not checked (the on-chain read failed)'
+      : cycleInfo === null
+        ? 'MISMATCH (no root posted on-chain)'
+        : cycleInfo.root === loaded.manifest.merkleRoot
+          ? 'matches the on-chain root'
+          : 'MISMATCH (manifest root differs from the on-chain root)';
+  process.stdout.write(note(`Root check: ${rootSummary}.\n`));
+  if (rootSummary.startsWith('MISMATCH')) {
+    process.stdout.write(
+      warn(
+        'the manifest does not match the vault; the report records this mismatch and the numbers ' +
+          'are not claimable until it is resolved.\n',
+      ),
+    );
+  }
+
   const entries: ReportEntry[] = await mapWithConcurrency(
     loaded.manifest.entries,
     concurrency,
@@ -111,6 +138,8 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
     network: networkLabel(chain.networkPassphrase),
     generatedAt: new Date(),
     accountExplorerUrl: explorerContractUrl(chain.networkPassphrase, chain.vaultContractId),
+    cycleInfo,
+    ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
   });
 
   if (flags.stdout === true) {

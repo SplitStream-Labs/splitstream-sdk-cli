@@ -104,6 +104,49 @@ describe('generateReport', () => {
     expect(report({ tokenSymbol: undefined })).toContain('10 tokens');
   });
 
+  it('records that the root matches the vault when the read succeeded', () => {
+    const manifest = buildManifest({ cycleId: 3 });
+    const content = report({
+      manifest,
+      cycleInfo: {
+        cycleId: 3,
+        root: manifest.merkleRoot,
+        totalAmount: 10_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      },
+    });
+    expect(content).toContain('- **Root check:** matches the on-chain root');
+    expect(content).toContain('challenge window closes 2023-11-15T22:13:20.000Z');
+    expect(content).not.toContain('> **Warning:**');
+  });
+
+  it('warns loudly when the on-chain root differs from the manifest', () => {
+    const manifest = buildManifest({ cycleId: 3 });
+    const content = report({
+      manifest,
+      cycleInfo: {
+        cycleId: 3,
+        root: 'ab'.repeat(32),
+        totalAmount: 10_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: true,
+        replaced: true,
+        claimsOpenAt: 1_700_086_400n,
+      },
+    });
+    expect(content).toContain('- **Root check:** MISMATCH');
+    expect(content).toContain('> **Warning:** the on-chain root is');
+    expect(content).toContain('would fail with InvalidProof');
+  });
+
+  it('warns when the cycle has no posted root or could not be read', () => {
+    expect(report({ cycleInfo: null })).toContain('has no root posted on-chain');
+    expect(report({ cycleInfoError: 'RPC unavailable' })).toContain('RPC unavailable');
+  });
+
   it('handles a cycle with no allocations', () => {
     const content = report({ entries: [] });
     expect(content).toContain('- **Contributors:** 0');
