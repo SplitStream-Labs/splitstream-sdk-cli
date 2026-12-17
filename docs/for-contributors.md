@@ -121,10 +121,26 @@ unmapped, so check there before opening an issue here.
 
 If a cycle granted you a vesting schedule, part of your allocation unlocks over
 time rather than all at once. `splitstream status --contributor <address>`
-reports the unvested remainder, the start ledger and the duration. The vault's
-`claim_vested` entrypoint and the SDK's `buildClaimVestedTx` handle it, but there
-is no CLI command for it yet — the SDK path is in the
+reports the unvested remainder, the start ledger and the duration.
+
+To pull the unvested portion, use:
+
+```bash
+splitstream claim-vested --contributor GABC...XYZ
+```
+
+`claim-vested` reads your vesting schedule from `get_vesting`, reports the
+vested total, the amount already claimed and the amount claimable now, then
+builds, signs and submits a single `claim_vested` transaction. It uses the same
+wallet/signing helpers as `splitstream claim`: a local testnet keypair
+(`SPLITSTREAM_DEV_SECRET_KEY`, testnet only) or a hardware wallet
+(`--wallet hardware`). The vault's `claim_vested` entrypoint and the SDK's
+`buildClaimVestedTx` handle it on-chain — full details are in the
 [SDK reference](./sdk-reference.md).
+
+Pass `--wallet hardware` to sign with a Ledger device, or `-y, --yes` to skip
+the confirmation prompt. Without `--contributor`, the claimant defaults to the
+signing wallet.
 
 ## When something refuses to run
 

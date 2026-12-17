@@ -21,6 +21,13 @@ never committed.
 | `GITHUB_TOKEN` | Optional; raises `simulate`'s GitHub rate limit |
 | `SPLITSTREAM_CONFIG` | Optional path to a JSON config file |
 
+The chain variables above (`RPC_URL`, `NETWORK_PASSPHRASE`, `VAULT_CONTRACT_ID`,
+`TOKEN_CONTRACT_ID`) can all be supplied as CLI flags
+(`--rpc-url`, `--network-passphrase`, `--vault`, `--token`) on the chain
+touching commands. `GITHUB_TOKEN` and `SPLITSTREAM_CONFIG` have no CLI flag and
+are read only from the environment; `SPLITSTREAM_DEV_SECRET_KEY` is env-only
+by policy and is never accepted from a flag or a config file.
+
 Contract ids are validated as real Soroban ids, checksum included. When several
 are missing, the command lists them all at once rather than failing one at a
 time.

@@ -204,6 +204,18 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     walletKind: requestedWallet ?? 'local',
   };
 
+  // Cheap early exit: if the cycle is already claimed, report that *before* any
+  // root or challenge-window failure. A user re-running claim after a root
+  // replacement, or after already claiming, deserves the immediate and accurate
+  // "already claimed" guidance instead of a root/window error.
+  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
+  if (alreadyClaimed) {
+    throw new Error(
+      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
+        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+    );
+  }
+
   process.stdout.write(`\n${heading(`Claim cycle ${plan.cycleId}`)}\n`);
   process.stdout.write(
     `${renderTable(
@@ -261,15 +273,6 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   if (!isClaimWindowOpen(plan.cycleInfo)) {
     process.stdout.write(
       warn('challenge window is still open; submitting because --force was passed.\n'),
-    );
-  }
-
-  // Cheap early exit: if the cycle is already claimed, stop before signing.
-  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
-  if (alreadyClaimed) {
-    throw new Error(
-      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
   }
 
