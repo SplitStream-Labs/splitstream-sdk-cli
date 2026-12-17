@@ -28,5 +28,42 @@ jobs:
       - name: Typecheck (both workspaces)
         run: npm run typecheck
 
-      - name: Test (both workspaces)
-        run: npm test
+      - name: Build (both workspaces)
+        run: npm run build
+
+      - name: Check published tarball contents
+        run: npm run pack:check
+
+      - name: Test with coverage (both workspaces)
+        run: npm run test:coverage
+
+      - name: Publish coverage summary
+        if: always()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const workspaces = [
+              ["@splitstream/sdk", "packages/sdk/coverage/coverage-summary.json"],
+              ["splitstream-cli", "packages/cli/coverage/coverage-summary.json"],
+            ];
+            const lines = ["### Test Coverage", "", "| Workspace | Statements | Branches | Functions | Lines |", "| --- | ---: | ---: | ---: | ---: |"];
+            for (const [name, file] of workspaces) {
+              if (!fs.existsSync(file)) continue;
+              const { total } = JSON.parse(fs.readFileSync(file, "utf8"));
+              lines.push(`| \`${name}\` | ${total.statements.pct}% | ${total.branches.pct}% | ${total.functions.pct}% | ${total.lines.pct}% |`);
+            }
+            if (process.env.GITHUB_STEP_SUMMARY && lines.length > 4) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            }
+          '
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-reports
+          path: |
+            packages/sdk/coverage
+            packages/cli/coverage
+          if-no-files-found: ignore
