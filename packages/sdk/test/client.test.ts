@@ -315,9 +315,12 @@ describe('buildClaimTx', () => {
     expect(await methodOf(await subject.buildClaimVestedTx(CONTRIBUTOR))).toBe('claim_vested');
   });
 
-  it('rejects an empty proof and a negative amount', async () => {
-    const subject = client({});
-    await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, [])).rejects.toThrow(/non-empty Merkle proof/);
+  it('accepts an empty proof for a single-leaf claim and rejects a negative amount', async () => {
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '7'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, [])).resolves.toBeDefined();
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, -1n, ['00'.repeat(32)])).rejects.toThrow(
       /must not be negative/,
     );
