@@ -54,6 +54,7 @@ closed, estimates the pro-rata payout, and estimates the cost of the eventual
 | `--map <path>` | — | JSON map of GitHub handle → Stellar address |
 | `--max-prs <n>` | `300` | Maximum merged pull requests to consider |
 | `--json` | off | Print the result as JSON instead of a table |
+| `--explain` | off | Print JSON with per-contributor PR and closing-issue provenance |
 
 `--repo` may be repeated or take several values (`--repo a/b c/d`). With no
 `--repo` at all, the `origin` remote of the working directory is used, and the
@@ -62,6 +63,11 @@ command fails with a clear message if it cannot determine one.
 `--cycle` must be a non-negative integer, `--max-prs` a positive integer, and
 `--since` a valid ISO 8601 timestamp; anything else is rejected before any
 network call.
+
+`--explain` prints JSON and adds a `provenance` array. Each contributor item contains
+`github`, `repos`, and `pullRequests`; each pull request includes its `repo`,
+`number`, `url`, `author`, and `closingIssues` (issue `number` and GitHub `url`).
+Without `--explain`, the JSON schema is unchanged.
 
 ## `splitstream status`
 

@@ -184,6 +184,12 @@ splitstream simulate --repo owner/name --repo owner/other --manifest manifests/c
 | `--map <path>` | JSON object of `handle -> Stellar address` |
 | `--max-prs <n>` | Maximum merged pull requests to consider (default `300`) |
 | `--json` | Machine-readable output |
+| `--explain` | Print JSON with contributor and PR/closing-issue provenance |
+
+`--explain` prints expanded JSON with a `provenance` array containing each
+contributor's repositories and pull requests (repo, number, URL and author),
+plus the closing issue numbers and GitHub URLs. Without it, default JSON output
+remains unchanged.
 
 #### `splitstream report`
 

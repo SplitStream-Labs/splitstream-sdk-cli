@@ -13,6 +13,7 @@ import {
   countIssuesByContributor,
   estimateAllocations,
   estimatePostCycleRootCost,
+  extractClosingIssueRefs,
   fetchMergedPullRequests,
   inferRepoSlug,
   parseRepoSlug,
@@ -49,7 +50,22 @@ export interface SimulateFlags {
   map?: string;
   maxPrs?: string;
   json?: boolean;
+  explain?: boolean;
   verbose?: boolean;
+}
+
+export interface PullRequestProvenance {
+  readonly repo: string;
+  readonly number: number;
+  readonly url: string;
+  readonly author: string;
+  readonly closingIssues: readonly { number: number; url: string }[];
+}
+
+export interface ContributorProvenance {
+  readonly github: string;
+  readonly repos: readonly string[];
+  readonly pullRequests: readonly PullRequestProvenance[];
 }
 
 /** The full result of a dry run, independent of any I/O. */
@@ -66,6 +82,8 @@ export interface SimulationResult {
   readonly mergedPullRequests: number;
   /** Lower bound on `merged_at`, when a window was applied. */
   readonly since: string | null;
+  /** Present only when requested with `--explain`. */
+  readonly provenance?: readonly ContributorProvenance[];
 }
 
 /** Computes everything `simulate` prints. Pure: takes the PRs as input. */
@@ -78,6 +96,7 @@ export function buildSimulation(input: {
   since?: string;
   addressByHandle?: Readonly<Record<string, string>>;
   recordsPerContributor?: boolean;
+  explain?: boolean;
 }): SimulationResult {
   const contributors = countIssuesByContributor(input.pullRequests);
   const { allocations, dustRemainder, totalIssuesClosed } = estimateAllocations(
@@ -103,6 +122,31 @@ export function buildSimulation(input: {
     unmappedContributors: allocations.filter((entry) => entry.address === null).map((e) => e.github),
     mergedPullRequests: input.pullRequests.length,
     since: input.since ?? null,
+    ...(input.explain
+      ? {
+          provenance: contributors.map((contributor) => ({
+            github: contributor.github,
+            repos: contributor.repos,
+            pullRequests: contributor.pullRequests.map((pr) => {
+              if (!pr.author) {
+                throw new Error(
+                  `cannot explain pull request ${pr.repo}#${pr.number} without an author`,
+                );
+              }
+              return {
+                repo: pr.repo,
+                number: pr.number,
+                url: pr.url,
+                author: pr.author,
+                closingIssues: extractClosingIssueRefs(pr.body).map((number) => ({
+                  number,
+                  url: `https://github.com/${pr.repo}/issues/${number}`,
+                })),
+              };
+            }),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -260,6 +304,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
     cycleId,
     ...(since ? { since } : {}),
     ...(Object.keys(addressByHandle).length > 0 ? { addressByHandle } : {}),
+    ...(flags.explain === true ? { explain: true } : {}),
   });
 }
 
@@ -354,9 +399,10 @@ export function registerSimulateCommand(program: Command): void {
     .option('--map <path>', 'JSON map of github handle -> Stellar address')
     .option('--max-prs <n>', 'maximum number of merged pull requests to consider', '300')
     .option('--json', 'print the result as JSON instead of a table')
+    .option('--explain', 'print JSON with contributor and pull request provenance')
     .action(async (options: SimulateFlags) => {
       const result = await runSimulate(options);
-      if (options.json) {
+      if (options.json || options.explain) {
         process.stdout.write(`${serializeSimulation(result)}\n`);
         return;
       }
@@ -384,6 +430,7 @@ export function serializeSimulation(result: SimulationResult): string {
         amount: entry.amount.toString(),
       })),
       unmappedContributors: result.unmappedContributors,
+      ...(result.provenance ? { provenance: result.provenance } : {}),
       cost: {
         ...result.cost,
         classicFeeStroops: result.cost.classicFeeStroops.toString(),

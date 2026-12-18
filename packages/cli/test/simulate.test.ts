@@ -259,6 +259,7 @@ describe('serializeSimulation', () => {
     expect(parsed.poolAmount).toBe('900719925474099300');
     expect(parsed.dustRemainder).toBe('0');
     expect(parsed.totalIssuesClosed).toBe(1);
+    expect(parsed).not.toHaveProperty('provenance');
 
     const allocations = parsed.allocations as Record<string, unknown>[];
     expect(allocations[0]?.amount).toBe('900719925474099300');
@@ -267,6 +268,59 @@ describe('serializeSimulation', () => {
 
     const cost = parsed.cost as Record<string, unknown>;
     expect(typeof cost.totalStroops).toBe('string');
+  });
+
+  it('includes contributor, repository, pull request and closing issue provenance when requested', () => {
+    const parsed = JSON.parse(
+      serializeSimulation(
+        buildSimulation({
+          repos: [REPO, 'acme/widgets'],
+          cycleId: 4,
+          poolAmount: 100n,
+          tokenDecimals: 7,
+          explain: true,
+          pullRequests: [
+            pullRequest({
+              number: 17,
+              url: `https://github.com/${REPO}/pull/17`,
+              body: 'Closes #1 and fixes #2',
+            }),
+            pullRequest({
+              repo: 'acme/widgets',
+              number: 9,
+              url: 'https://github.com/acme/widgets/pull/9',
+              body: 'Resolves #5',
+            }),
+          ],
+        }),
+      ),
+    ) as Record<string, unknown>;
+
+    expect(parsed.provenance).toEqual([
+      {
+        github: 'ada',
+        repos: [REPO, 'acme/widgets'],
+        pullRequests: [
+          {
+            repo: REPO,
+            number: 17,
+            url: `https://github.com/${REPO}/pull/17`,
+            author: 'ada',
+            closingIssues: [
+              { number: 1, url: `https://github.com/${REPO}/issues/1` },
+              { number: 2, url: `https://github.com/${REPO}/issues/2` },
+            ],
+          },
+          {
+            repo: 'acme/widgets',
+            number: 9,
+            url: 'https://github.com/acme/widgets/pull/9',
+            author: 'ada',
+            closingIssues: [{ number: 5, url: 'https://github.com/acme/widgets/issues/5' }],
+          },
+        ],
+      },
+    ]);
   });
 });
 
