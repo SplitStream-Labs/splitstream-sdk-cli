@@ -29,16 +29,24 @@ export async function mapWithConcurrency<T, R>(
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
+  if (items.length === 0) return [];
   const results: R[] = new Array(items.length);
   let cursor = 0;
+  let aborted = false;
   const workerCount = Math.max(1, Math.min(limit, items.length));
 
   const workers = Array.from({ length: workerCount }, async () => {
     for (;;) {
+      if (aborted) return;
       const index = cursor;
       cursor += 1;
       if (index >= items.length) return;
-      results[index] = await fn(items[index] as T, index);
+      try {
+        results[index] = await fn(items[index] as T, index);
+      } catch (error) {
+        aborted = true;
+        throw error;
+      }
     }
   });
 
