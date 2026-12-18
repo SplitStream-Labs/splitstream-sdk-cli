@@ -20,7 +20,7 @@ import {
   type EstimatedAllocation,
   type MergedPullRequest,
 } from '../contributions.js';
-import { loadManifest } from '../manifest.js';
+import { ManifestNotFoundError, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
 /**
@@ -222,7 +222,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         note(`Using manifest ${loaded.source} (cycle ${loaded.manifest.cycleId}).\n`),
       );
     } catch (error) {
-      if (flags.manifest) throw error;
+      if (flags.manifest || !(error instanceof ManifestNotFoundError)) throw error;
     }
   }
 

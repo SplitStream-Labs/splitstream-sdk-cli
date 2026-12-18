@@ -1,12 +1,43 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { buildSimulation, readAddressMap, serializeSimulation } from '../src/commands/simulate.js';
+import {
+  buildSimulation,
+  readAddressMap,
+  runSimulate,
+  serializeSimulation,
+} from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
 import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
+import { stubSimulationFetch } from './simulate-helpers.js';
 
 const REPO = 'splitstream/splitstream-actions';
+
+async function withLocalRepo<T>(
+  manifestBody: string | undefined,
+  run: (manifestPath: string) => Promise<T>,
+): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), 'splitstream-simulate-local-'));
+  const manifestPath = join(root, 'owner', 'name', 'manifests', 'cycle-6.json');
+  mkdirSync(join(root, 'owner', 'name', 'manifests'), { recursive: true });
+  if (manifestBody !== undefined) writeFileSync(manifestPath, manifestBody, 'utf8');
+
+  const previousCwd = process.cwd();
+  process.chdir(root);
+  try {
+    return await run(manifestPath);
+  } finally {
+    process.chdir(previousCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function pullRequest(overrides: Partial<MergedPullRequest> = {}): MergedPullRequest {
   return {
@@ -124,6 +155,92 @@ describe('buildSimulation', () => {
       pullRequests: [pullRequest()],
     });
     expect(result.since).toBe('2026-08-01T00:00:00Z');
+  });
+});
+
+describe('runSimulate manifest errors', () => {
+  it.each([
+    { body: '{not json', reason: /not valid JSON/ },
+    { body: '{}', reason: /manifest\.entries is required/ },
+  ])('surfaces an invalid implicit current-cycle manifest ($body)', async ({ body, reason }) => {
+    stubSimulationFetch({ 6: { status: 200, body } });
+
+    let error: unknown;
+    try {
+      await runSimulate({ cycle: '6', pool: '1', repo: [REPO] });
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error('expected invalid manifest to reject');
+    expect(error.message).toMatch(/raw\.githubusercontent\.com\/.*cycle-6\.json/);
+    expect(error.message).toMatch(reason);
+  });
+
+  it('still proceeds when the implicit current-cycle manifest is genuinely missing', async () => {
+    stubSimulationFetch({ 6: { status: 404 }, 5: { status: 404 } });
+
+    const result = await runSimulate({ cycle: '6', pool: '1', repo: [REPO] });
+
+    expect(result.cycleId).toBe(6);
+    expect(result.since).toBeNull();
+  });
+
+  it('still proceeds when the local implicit current-cycle manifest is missing', async () => {
+    stubSimulationFetch({});
+
+    await withLocalRepo(undefined, async () => {
+      const result = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: ['owner/name'],
+      });
+
+      expect(result.cycleId).toBe(6);
+      expect(result.since).toBeNull();
+    });
+  });
+
+  it.each([
+    { body: '{not json', reason: /not valid JSON/ },
+    { body: '{}', reason: /manifest\.entries is required/ },
+  ])('surfaces an invalid local implicit manifest ($body)', async ({ body, reason }) => {
+    await withLocalRepo(body, async () => {
+      const error = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: ['owner/name'],
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('expected invalid manifest to reject');
+      expect(error.message).toContain('owner/name/manifests/cycle-6.json');
+      expect(error.message).toMatch(reason);
+    });
+  });
+
+  it('surfaces a local implicit manifest read error with its path and reason', async () => {
+    await withLocalRepo(undefined, async (manifestPath) => {
+      mkdirSync(manifestPath);
+
+      const error = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: ['owner/name'],
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('expected manifest read to reject');
+      expect(error.message).toContain('owner/name/manifests/cycle-6.json');
+      expect(error.message).toMatch(/could not read.*EISDIR/i);
+    });
   });
 });
 
