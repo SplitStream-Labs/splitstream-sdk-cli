@@ -4,7 +4,15 @@ import type { Command } from 'commander';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../report.js';
+import {
+  DEFAULT_REPORT_PATH,
+  describeRootStatus,
+  generateReport,
+  summarizeReport,
+  writeReport,
+  type ReportEntry,
+  type ReportSummary,
+} from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
 
@@ -57,7 +65,9 @@ function parseCycleId(value: string | undefined): number {
   return parsed;
 }
 
-export async function runReport(flags: ReportFlags): Promise<{ path: string | null; content: string }> {
+export async function runReport(
+  flags: ReportFlags,
+): Promise<{ path: string | null; content: string; summary: ReportSummary }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
@@ -100,16 +110,13 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
   } catch (error) {
     cycleInfoError = error instanceof Error ? error.message : String(error);
   }
-  const rootSummary =
-    cycleInfoError !== undefined
-      ? 'not checked (the on-chain read failed)'
-      : cycleInfo === null
-        ? 'MISMATCH (no root posted on-chain)'
-        : cycleInfo.root === loaded.manifest.merkleRoot
-          ? 'matches the on-chain root'
-          : 'MISMATCH (manifest root differs from the on-chain root)';
-  process.stdout.write(note(`Root check: ${rootSummary}.\n`));
-  if (rootSummary.startsWith('MISMATCH')) {
+  const rootStatus = describeRootStatus({
+    manifest: loaded.manifest,
+    cycleInfo,
+    ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
+  });
+  process.stdout.write(note(`Root check: ${rootStatus.summary}.\n`));
+  if (rootStatus.kind === 'mismatch' || rootStatus.kind === 'unposted') {
     process.stdout.write(
       warn(
         'the manifest does not match the vault; the report records this mismatch and the numbers ' +
@@ -140,15 +147,16 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
     accountExplorerUrl: explorerContractUrl(chain.networkPassphrase, chain.vaultContractId),
     cycleInfo,
     ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
+    manifestSource: loaded.source,
+    manifestGeneratedAt: loaded.manifest.generatedAt,
   });
 
-  if (flags.stdout === true) {
-    return { path: null, content };
+  const path = flags.stdout === true ? null : (flags.out ?? DEFAULT_REPORT_PATH);
+  const summary = summarizeReport({ entries, rootStatus: rootStatus.kind, path });
+  if (path !== null) {
+    writeReport(path, content);
   }
-
-  const path = flags.out ?? DEFAULT_REPORT_PATH;
-  writeReport(path, content);
-  return { path, content };
+  return { path, content, summary };
 }
 
 /** Registers `splitstream report`. */
@@ -173,9 +181,10 @@ export function registerReportCommand(program: Command): void {
         process.stdout.write(result.content);
         return;
       }
-      const claimed = result.content.split('\n').filter((line) => line.endsWith('| yes |')).length;
       process.stdout.write(`\n${heading('Report written')}\n`);
-      process.stdout.write(`  path: ${result.path}\n`);
-      process.stdout.write(`  contributors marked claimed: ${claimed}\n`);
+      process.stdout.write(`  path: ${result.summary.path}\n`);
+      process.stdout.write(`  contributors: ${result.summary.total}\n`);
+      process.stdout.write(`  contributors marked claimed: ${result.summary.claimed}\n`);
+      process.stdout.write(`  root status: ${result.summary.rootStatus}\n`);
     });
 }

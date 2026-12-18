@@ -103,7 +103,7 @@ transactions.
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
 | `-y, --yes` | off | Skip the confirmation prompt |
-| `--force` | off | Proceed despite a root mismatch or an open challenge window |
+| `--force` | off | Proceed despite a root or total mismatch, or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
@@ -138,6 +138,11 @@ Generates the per-cycle markdown transparency report.
 
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.
+
+The cycle summary includes when and from where the manifest was loaded, the
+root check against the vault (stating when the on-chain root was challenged and
+replaced), and the claim counts and root status reported from the structured
+run result.
 
 ## Examples
 
