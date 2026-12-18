@@ -72,6 +72,36 @@ describe('generateReport', () => {
     expect(content).not.toContain(ADDRESS_A);
   });
 
+  it('normalizes prefixed and padded handles before display and sorting', () => {
+    const input: ReportEntry[] = [
+      { github: ' @linus ', address: ADDRESS_C, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: ' grace ', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: '@ada', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+    ];
+    const rows = report({ entries: input }).split('\n').filter((line) => line.startsWith('| @'));
+    expect(rows.map((line) => line.split(' | ')[0])).toEqual(['| @ada', '| @grace', '| @linus']);
+    expect(input[0]!.github).toBe(' @linus ');
+    expect(rows.join('\n')).not.toContain('@@');
+  });
+
+  it('preserves issue-count priority and sorts equivalent normalized handles deterministically', () => {
+    const input: ReportEntry[] = [
+      { github: ' @ada ', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: 'ada', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: ' @zebra ', address: ADDRESS_C, issuesClosed: 2, amount: 2n, claimed: false },
+    ];
+    const content = report({ entries: input });
+    expect(content).toBe(report({ entries: [...input].reverse() }));
+    expect(content.split('\n').find((line) => line.startsWith('| @'))).toContain('| @zebra |');
+  });
+
+  it('continues escaping table cells after normalization', () => {
+    const content = report({ entries: [
+      { github: ' @a|b\nname ', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+    ] });
+    expect(content).toContain('| @a\\|b name |');
+  });
+
   it('reports the dust remainder only when there is dust', () => {
     expect(report()).not.toContain('of dust remains in the vault');
     expect(report({ manifest: buildManifest({ cycleId: 3, dustRemainder: '3' }) })).toContain(
