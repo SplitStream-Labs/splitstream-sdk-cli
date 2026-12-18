@@ -1,10 +1,19 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
-import { describe, expect, it } from 'vitest';
+import { formatTokenAmountWithSeparators } from '@splitstream/sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildSimulation, readAddressMap, serializeSimulation } from '../src/commands/simulate.js';
+import {
+  assertManifestMatchesCycle,
+  buildSimulation,
+  printSimulation,
+  readAddressMap,
+  resolveSince,
+  runSimulate,
+  serializeSimulation,
+} from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
-import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
+import { ADDRESS_A, ADDRESS_B, manifestDirectory, writeManifestFile } from './fixtures.js';
 
 const REPO = 'splitstream/splitstream-actions';
 
@@ -124,6 +133,271 @@ describe('buildSimulation', () => {
       pullRequests: [pullRequest()],
     });
     expect(result.since).toBe('2026-08-01T00:00:00Z');
+  });
+});
+
+describe('assertManifestMatchesCycle', () => {
+  it('accepts a manifest for the requested cycle, or no --cycle at all', () => {
+    expect(() => assertManifestMatchesCycle(3, 3, 'cycle-3.json')).not.toThrow();
+    expect(() => assertManifestMatchesCycle(null, 3, 'cycle-3.json')).not.toThrow();
+  });
+
+  it('names both cycle ids and the manifest when they disagree', () => {
+    expect(() => assertManifestMatchesCycle(5, 3, 'manifests/cycle-3.json')).toThrow(
+      /--cycle 5 does not match the manifest at manifests\/cycle-3\.json, which is for cycle 3/,
+    );
+  });
+
+  it('treats cycle 0 as a real request rather than "not given"', () => {
+    expect(() => assertManifestMatchesCycle(0, 1, 'cycle-1.json')).toThrow(/--cycle 0/);
+  });
+});
+
+describe('runSimulate with --cycle and --manifest', () => {
+  /**
+   * GitHub is stubbed: the PR list comes back empty and every raw manifest
+   * lookup (the previous-cycle window) is a 404, so these tests stay offline.
+   */
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn(async (url: string) =>
+      url.includes('raw.githubusercontent.com')
+        ? { ok: false, status: 404, text: async () => '', json: async () => null }
+        : { ok: true, status: 200, text: async () => '[]', json: async () => [] },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('simulates the requested cycle when the manifest agrees', async () => {
+    const result = await runSimulate({
+      cycle: '3',
+      manifest: writeManifestFile({ cycleId: 3 }),
+      repo: [REPO],
+    });
+
+    expect(result.cycleId).toBe(3);
+    expect(result.poolAmount).toBe(100_000_000n);
+  });
+
+  it('takes the cycle id from the manifest when --cycle is omitted', async () => {
+    const result = await runSimulate({ manifest: writeManifestFile({ cycleId: 7 }), repo: [REPO] });
+    expect(result.cycleId).toBe(7);
+  });
+
+  it('refuses a manifest for a different cycle before reading any pull requests', async () => {
+    const path = writeManifestFile({ cycleId: 3 });
+
+    await expect(runSimulate({ cycle: '5', manifest: path, repo: [REPO] })).rejects.toThrow(
+      /--cycle 5 does not match the manifest at .*cycle-3\.json, which is for cycle 3/,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveSince across repos', () => {
+  const FIRST = 'acme/widgets';
+  const SECOND = 'acme/manifests';
+
+  /** A cycle manifest's JSON text, stamped with its own `generatedAt`. */
+  function manifestJson(cycleId: number, generatedAt: string): string {
+    const raw = JSON.parse(readFileSync(writeManifestFile({ cycleId }), 'utf8')) as Record<string, unknown>;
+    return JSON.stringify({ ...raw, generatedAt });
+  }
+
+  /**
+   * Serves `manifests/cycle-<id>.json` from raw.githubusercontent.com for the
+   * given `repo -> json` table, and 404s everything else.
+   */
+  function stubGitHub(files: Record<string, string>): string[] {
+    const requested: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      requested.push(url);
+      const match = /raw\.githubusercontent\.com\/([^/]+\/[^/]+)\//.exec(url);
+      const body = match?.[1] === undefined ? undefined : files[match[1]];
+      return body === undefined
+        ? { ok: false, status: 404, text: async () => '', json: async () => null }
+        : { ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) };
+    });
+    return requested;
+  }
+
+  let stderr: string[];
+
+  beforeEach(() => {
+    stderr = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('finds the previous manifest in a later repo when the first has none', async () => {
+    const requested = stubGitHub({ [SECOND]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+
+    const since = await resolveSince({}, 5, [FIRST, SECOND]);
+
+    expect(since).toBe('2026-10-01T00:00:00.000Z');
+    expect(requested).toEqual([
+      `https://raw.githubusercontent.com/${FIRST}/main/manifests/cycle-4.json`,
+      `https://raw.githubusercontent.com/${SECOND}/main/manifests/cycle-4.json`,
+    ]);
+  });
+
+  it('stops at the first repo that has the manifest, in --repo order', async () => {
+    const requested = stubGitHub({
+      [FIRST]: manifestJson(4, '2026-10-01T00:00:00.000Z'),
+      [SECOND]: manifestJson(4, '2026-11-01T00:00:00.000Z'),
+    });
+
+    expect(await resolveSince({}, 5, [FIRST, SECOND])).toBe('2026-10-01T00:00:00.000Z');
+    expect(requested).toHaveLength(1);
+
+    expect(await resolveSince({}, 5, [SECOND, FIRST])).toBe('2026-11-01T00:00:00.000Z');
+  });
+
+  it('reads the ref passed with --ref from every repo', async () => {
+    const requested = stubGitHub({ [SECOND]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+
+    await resolveSince({ ref: 'release' }, 5, [FIRST, SECOND]);
+
+    expect(requested.every((url) => url.includes('/release/manifests/'))).toBe(true);
+  });
+
+  it('searches local checkouts too', async () => {
+    stubGitHub({});
+    const checkout = manifestDirectory([4]);
+
+    expect(await resolveSince({}, 5, [FIRST, checkout])).toBe('2026-09-01T00:00:00.000Z');
+  });
+
+  it('drops the window with a note when no repo has the previous manifest', async () => {
+    const requested = stubGitHub({});
+
+    expect(await resolveSince({}, 5, [FIRST, SECOND])).toBeUndefined();
+    expect(requested).toHaveLength(2);
+    expect(stderr.join('')).toMatch(
+      /No cycle 4 manifest found in acme\/widgets, acme\/manifests; considering every merged PR/,
+    );
+  });
+
+  it('fails on a malformed manifest instead of falling through to the next repo', async () => {
+    const requested = stubGitHub({
+      [FIRST]: '{"cycleId": 4, "entries": "not-an-array"}',
+      [SECOND]: manifestJson(4, '2026-11-01T00:00:00.000Z'),
+    });
+
+    await expect(resolveSince({}, 5, [FIRST, SECOND])).rejects.toThrow(
+      /cycle 4 manifest in acme\/widgets could not be read.*entries must be an array.*--since/,
+    );
+    expect(requested).toHaveLength(1);
+  });
+
+  it('never reads a manifest when --since is given or there is no previous cycle', async () => {
+    const requested = stubGitHub({ [FIRST]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+
+    expect(await resolveSince({ since: '2026-01-01T00:00:00Z' }, 5, [FIRST])).toBe(
+      '2026-01-01T00:00:00Z',
+    );
+    expect(await resolveSince({}, 0, [FIRST])).toBeUndefined();
+    expect(await resolveSince({}, null, [FIRST])).toBeUndefined();
+    expect(requested).toEqual([]);
+  });
+
+  it('applies the window from a later repo in a full simulation', async () => {
+    stubGitHub({ [SECOND]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+    // The PR list endpoint is api.github.com; answer it with an empty page.
+    const rawFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.startsWith('https://api.github.com/')
+        ? { ok: true, status: 200, text: async () => '[]', json: async () => [] }
+        : rawFetch(url),
+    );
+
+    const result = await runSimulate({ cycle: '5', pool: '100', repo: [FIRST, SECOND] });
+
+    expect(result.since).toBe('2026-10-01T00:00:00.000Z');
+  });
+});
+
+describe('printSimulation', () => {
+  /** Captures stdout with any terminal styling removed. */
+  function captureStdout(): () => string {
+    const chunks: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    return () => chunks.join('').replace(/\u001b\[[0-9;]*m/g, '');
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function simulate(pullRequests: readonly MergedPullRequest[]) {
+    return buildSimulation({
+      repos: [REPO],
+      pullRequests,
+      poolAmount: 1_000_000_000n,
+      tokenDecimals: 7,
+      cycleId: 4,
+    });
+  }
+
+  it('still prints the dust remainder and cost estimate when no issue qualifies', () => {
+    const result = simulate([pullRequest({ body: 'no closing keyword here' })]);
+    const pool = formatTokenAmountWithSeparators(1_000_000_000n, 7);
+
+    const output = captureStdout();
+    printSimulation(result);
+    const text = output();
+
+    expect(text).toContain('no contributor qualifies and nothing would be allocated');
+    expect(text).toContain(`dust remainder: ${pool} (the entire pool stays in the vault)`);
+    expect(text).toContain('Estimated post_cycle_root cost');
+    expect(text).toContain(`${result.cost.totalStroops.toString()} stroops (${result.cost.totalXlm} XLM)`);
+    expect(text).toContain('fixed baseline cost of the call alone');
+    expect(text).toContain('Assumptions:');
+    expect(text).not.toContain('est. amount');
+    expect(text).not.toContain('nothing to simulate');
+  });
+
+  it('prints the same blocks when there are no merged pull requests at all', () => {
+    const output = captureStdout();
+    printSimulation(simulate([]));
+    const text = output();
+
+    expect(text).toContain('merged PRs: 0');
+    expect(text).toContain('(the entire pool stays in the vault)');
+    expect(text).toContain('Estimated post_cycle_root cost');
+  });
+
+  it('prints allocations without the empty-cycle wording when someone qualifies', () => {
+    const result = simulate([pullRequest()]);
+
+    const output = captureStdout();
+    printSimulation(result);
+    const text = output();
+
+    expect(text).toContain('est. amount');
+    expect(text).toContain('@ada');
+    expect(text).toContain(`dust remainder: ${formatTokenAmountWithSeparators(result.dustRemainder, 7)}\n`);
+    expect(text).toContain('Estimated post_cycle_root cost');
+    expect(text).not.toContain('entire pool stays in the vault');
+    expect(text).not.toContain('fixed baseline cost');
+    expect(text).not.toContain('no contributor qualifies');
   });
 });
 

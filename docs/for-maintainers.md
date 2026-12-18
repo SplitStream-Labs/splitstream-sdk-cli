@@ -46,8 +46,10 @@ it is safe to run against any repository.
 
 - **The cycle window** is `--since <iso>` when you pass it. Otherwise it is the
   `generatedAt` of cycle *N-1*'s manifest — the same source of truth the action
-  uses. If that manifest cannot be read, no window is applied and every merged
-  PR is considered.
+  uses. Every `--repo` is searched for that manifest in the order given, and the
+  first one found wins. If no repo has it, no window is applied, every merged PR
+  is considered, and a note says so. A manifest that exists but does not parse
+  stops the run; fix it or pass `--since`.
 - **Repositories** come from `--repo <owner/name>`, repeatable, summed across
   every repo. With no `--repo`, the `origin` remote of the current directory is
   used.
