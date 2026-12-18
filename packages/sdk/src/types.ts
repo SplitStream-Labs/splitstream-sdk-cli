@@ -433,8 +433,11 @@ export function findManifestEntry(
   manifest: Manifest,
   identifier: string,
 ): ManifestEntry | undefined {
-  const byAddress = manifest.entries.find((entry) => entry.stellar === identifier);
+  const normalized = identifier.trim();
+  if (normalized === '') return undefined;
+  const byAddress = manifest.entries.find((entry) => entry.stellar === normalized);
   if (byAddress) return byAddress;
-  const handle = identifier.replace(/^@/, '').toLowerCase();
+  const handle = normalized.replace(/^@/, '').toLowerCase();
+  if (handle === '') return undefined;
   return manifest.entries.find((entry) => entry.github.toLowerCase() === handle);
 }

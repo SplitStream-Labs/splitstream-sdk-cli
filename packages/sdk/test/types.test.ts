@@ -119,11 +119,40 @@ describe('parseManifest', () => {
 });
 
 describe('findManifestEntry', () => {
-  it('matches by address first, then by GitHub handle', () => {
+  it('matches by Stellar address, including surrounding whitespace', () => {
     const manifest = parseManifest(RAW);
-    expect(findManifestEntry(manifest, ADDRESS_B)?.github).toBe('grace');
-    expect(findManifestEntry(manifest, '@grace')?.stellar).toBe(ADDRESS_B);
+    expect(findManifestEntry(manifest, ADDRESS_B)).toEqual(manifest.entries[1]);
+    expect(findManifestEntry(manifest, `  ${ADDRESS_B}  `)).toEqual(manifest.entries[1]);
+  });
+
+  it('matches by exact-case and mixed-case GitHub handle, with or without @', () => {
+    const manifest = parseManifest(RAW);
+    expect(findManifestEntry(manifest, 'grace')).toEqual(manifest.entries[1]);
+    expect(findManifestEntry(manifest, 'GrAcE')).toEqual(manifest.entries[1]);
+    expect(findManifestEntry(manifest, '@grace')).toEqual(manifest.entries[1]);
+    expect(findManifestEntry(manifest, '@GrAcE')).toEqual(manifest.entries[1]);
+  });
+
+  it('trims surrounding whitespace on handles and returns undefined for blank/unknown identifiers', () => {
+    const manifest = parseManifest(RAW);
+    expect(findManifestEntry(manifest, '  grace  ')).toEqual(manifest.entries[1]);
+    expect(findManifestEntry(manifest, '  @GrAcE  ')).toEqual(manifest.entries[1]);
     expect(findManifestEntry(manifest, 'nobody')).toBeUndefined();
+    expect(findManifestEntry(manifest, '')).toBeUndefined();
+    expect(findManifestEntry(manifest, '   ')).toBeUndefined();
+    expect(findManifestEntry(manifest, '@')).toBeUndefined();
+  });
+
+  it('returns the first matching entry when duplicate handles exist', () => {
+    const manifest = parseManifest({
+      ...RAW,
+      entries: [
+        { github: 'ada', stellar: ADDRESS_A, issuesClosed: 1, amount: '10' },
+        { github: 'Ada', stellar: ADDRESS_B, issuesClosed: 2, amount: '20' },
+      ],
+    });
+    expect(findManifestEntry(manifest, 'ada')).toEqual(manifest.entries[0]);
+    expect(findManifestEntry(manifest, '@ADA')).toEqual(manifest.entries[0]);
   });
 });
 
