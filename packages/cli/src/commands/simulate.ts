@@ -171,6 +171,7 @@ async function resolveSince(
   flags: SimulateFlags,
   cycleId: number | null,
   repos: readonly string[],
+  githubToken?: string,
 ): Promise<string | undefined> {
   if (flags.since !== undefined) {
     if (Number.isNaN(Date.parse(flags.since))) {
@@ -184,6 +185,7 @@ async function resolveSince(
       cycleId: cycleId - 1,
       ...(repos[0] ? { repo: repos[0] } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(githubToken ? { githubToken } : {}),
     });
     return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
   } catch {
@@ -215,6 +217,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
         ...(repos[0] ? { repo: repos[0] } : {}),
         ...(flags.ref ? { gitRef: flags.ref } : {}),
+        ...(config.githubToken ? { githubToken: config.githubToken } : {}),
       });
       cycleId = loaded.manifest.cycleId;
       poolAmount = loaded.manifest.poolAmount;
@@ -238,7 +241,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
     );
   }
 
-  const since = await resolveSince(flags, cycleId, repos);
+  const since = await resolveSince(flags, cycleId, repos, config.githubToken);
   const maxPrs = parsePositiveInt(flags.maxPrs, '--max-prs') ?? 300;
 
   const pullRequests = await fetchMergedPullRequests({
