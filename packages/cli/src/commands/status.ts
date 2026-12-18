@@ -108,7 +108,10 @@ export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd())
   }
 
   const known = discoverManifestCycleIds(cwd);
-  const anchor = known.length > 0 ? (known[known.length - 1] as number) : count;
+  // When manifests exist, anchor to the most recent cycle id.
+  // When none exist, anchor at count - 1 so that --cycles N returns 0..N-1
+  // (cycle ids are zero-based).
+  const anchor = known.length > 0 ? (known[known.length - 1] as number) : count - 1;
 
   const ids: number[] = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
