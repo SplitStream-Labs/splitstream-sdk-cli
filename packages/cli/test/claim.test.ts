@@ -265,6 +265,21 @@ describe('runClaim', () => {
     ).rejects.toThrow(/--cycle <id> is required/);
   });
 
+  it('rejects --cycle values parseInt would have silently truncated', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+
+    for (const bad of ['3abc', '1.9', '+7', '7.0', '-1']) {
+      const { client, built, submitted } = fakeClient();
+      await expect(
+        runClaim(baseFlags(manifest, { cycle: bad }), { client, confirm: async () => true }),
+        `--cycle ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--cycle must be a non-negative integer/);
+      expect(built).toEqual([]);
+      expect(submitted).toEqual([]);
+    }
+  });
+
   it('rejects an unknown wallet kind', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });

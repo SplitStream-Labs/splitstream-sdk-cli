@@ -1,15 +1,17 @@
 import { readFileSync } from 'node:fs';
 
 import { truncateAddress } from '@splitstream/sdk';
+import { Networks } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 
-import { mapWithConcurrency } from '../src/commands/report.js';
+import { mapWithConcurrency, runReport, type ReportFlags } from '../src/commands/report.js';
 import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
 import {
   ADDRESS_A,
   ADDRESS_B,
   ADDRESS_C,
   ROWS,
+  TOKEN_ID,
   VAULT_ID,
   buildManifest,
   writeManifestFile,
@@ -151,6 +153,37 @@ describe('generateReport', () => {
     const content = report({ entries: [] });
     expect(content).toContain('- **Contributors:** 0');
     expect(content).toContain('- **Claimed so far:** 0 SPLIT (0/0 contributors)');
+  });
+});
+
+describe('runReport flag parsing', () => {
+  function reportFlags(extra: Partial<ReportFlags> = {}): ReportFlags {
+    return {
+      cycle: '3',
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      networkPassphrase: Networks.TESTNET,
+      vault: VAULT_ID,
+      token: TOKEN_ID,
+      ...extra,
+    };
+  }
+
+  it('rejects --cycle values parseInt would have silently truncated', async () => {
+    for (const bad of ['3abc', '1.9', '+3', '3.0', '-1']) {
+      await expect(
+        runReport(reportFlags({ cycle: bad })),
+        `--cycle ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--cycle must be a non-negative integer/);
+    }
+  });
+
+  it('rejects --concurrency junk before touching the manifest or the network', async () => {
+    for (const bad of ['5abc', '1.5', '+5', '0', '21']) {
+      await expect(
+        runReport(reportFlags({ concurrency: bad })),
+        `--concurrency ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--concurrency must be an integer between 1 and 20/);
+    }
   });
 });
 

@@ -4,6 +4,7 @@ import type { Command } from 'commander';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
@@ -50,11 +51,7 @@ function parseCycleId(value: string | undefined): number {
   if (value === undefined) {
     throw new Error('--cycle <id> is required to generate a report');
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: '--cycle', min: 0 }) as number;
 }
 
 export async function runReport(flags: ReportFlags): Promise<{ path: string | null; content: string }> {
@@ -67,6 +64,9 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
   });
   const chain = requireChainConfig(config);
   const cycleId = parseCycleId(flags.cycle);
+  // Parsed before any manifest or network work so a malformed flag fails fast.
+  const concurrency =
+    parseStrictIntFlag(flags.concurrency, { flag: '--concurrency', min: 1, max: 20 }) ?? 5;
 
   const loaded = await loadManifest({
     cycleId,
@@ -76,11 +76,6 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
   });
 
   const client = new SplitStreamClient(chain);
-  const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
-  if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
-    throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
-  }
-
   process.stdout.write(
     note(
       `Reading claim status for ${loaded.manifest.entries.length} contributors ` +

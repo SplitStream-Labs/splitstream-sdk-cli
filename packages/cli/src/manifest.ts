@@ -5,11 +5,31 @@ import { ManifestParseError, parseManifest, type Manifest } from '@splitstream/s
 
 import { MANIFEST_DIRECTORY } from './config.js';
 
+/**
+ * Where a manifest search failed. Lets callers distinguish "the manifest the
+ * user explicitly asked for could not be read/fetched" from "no manifest
+ * happened to be lying around locally", instead of collapsing every failure
+ * into the same message.
+ */
+export type ManifestNotFoundSource =
+  /** An explicit `--manifest <path>` could not be read. */
+  | 'explicit-manifest'
+  /** A local checkout passed via `--repo <dir>` has no such manifest. */
+  | 'local-repo'
+  /** Fetching `manifests/cycle-<id>.json` from a remote `--repo owner/name` failed. */
+  | 'remote-repo'
+  /** Ordinary local discovery in the working directory found nothing. */
+  | 'local-discovery';
+
 /** Raised when a cycle manifest cannot be located. */
 export class ManifestNotFoundError extends Error {
-  constructor(message: string) {
+  /** Which lookup failed; see {@link ManifestNotFoundSource}. */
+  readonly source: ManifestNotFoundSource;
+
+  constructor(message: string, source: ManifestNotFoundSource = 'local-discovery') {
     super(message);
     this.name = 'ManifestNotFoundError';
+    this.source = source;
   }
 }
 
@@ -66,13 +86,14 @@ export function candidateLocalPaths(cycleId: number, cwd: string = process.cwd()
   ];
 }
 
-function readAndParse(path: string): LoadedManifest {
+function readAndParse(path: string, source: ManifestNotFoundSource): LoadedManifest {
   let json: string;
   try {
     json = readFileSync(path, 'utf8');
   } catch (error) {
     throw new ManifestNotFoundError(
       `could not read the manifest at ${path}: ${error instanceof Error ? error.message : String(error)}`,
+      source,
     );
   }
   return { manifest: parseOrExplain(json, path), source: resolve(path), json };
@@ -111,7 +132,7 @@ function looksLikeLocalRepo(repo: string): boolean {
 
 function localRepoManifest(repo: string, cycleId: number): LoadedManifest | null {
   for (const candidate of candidateLocalPaths(cycleId, repo)) {
-    if (existsSync(candidate)) return readAndParse(candidate);
+    if (existsSync(candidate)) return readAndParse(candidate, 'local-repo');
   }
   return null;
 }
@@ -128,7 +149,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   const { cycleId } = options;
 
   if (options.manifestPath) {
-    return readAndParse(options.manifestPath);
+    return readAndParse(options.manifestPath, 'explicit-manifest');
   }
 
   if (options.repo && looksLikeLocalRepo(options.repo)) {
@@ -136,6 +157,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     if (found) return found;
     throw new ManifestNotFoundError(
       `no cycle-${cycleId}.json found under ${join(options.repo, MANIFEST_DIRECTORY)}`,
+      'local-repo',
     );
   }
 
@@ -144,7 +166,10 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     const url = `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
     const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchTextLike);
     if (typeof fetchImpl !== 'function') {
-      throw new ManifestNotFoundError('no fetch implementation available; pass --manifest <path> instead');
+      throw new ManifestNotFoundError(
+        'no fetch implementation available; pass --manifest <path> instead',
+        'remote-repo',
+      );
     }
     let response: Awaited<ReturnType<FetchTextLike>>;
     try {
@@ -152,11 +177,13 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     } catch (error) {
       throw new ManifestNotFoundError(
         `could not reach GitHub for ${url}: ${error instanceof Error ? error.message : String(error)}`,
+        'remote-repo',
       );
     }
     if (!response.ok) {
       throw new ManifestNotFoundError(
         `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.`,
+        'remote-repo',
       );
     }
     // The body can only be read once: keep the text and hand the same string to
@@ -167,11 +194,12 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   }
 
   for (const candidate of candidateLocalPaths(cycleId)) {
-    if (existsSync(candidate)) return readAndParse(candidate);
+    if (existsSync(candidate)) return readAndParse(candidate, 'local-discovery');
   }
 
   throw new ManifestNotFoundError(
     `no manifest for cycle ${cycleId} found. Looked in ${candidateLocalPaths(cycleId).join(', ')}. ` +
       'Pass --manifest <path>, or --repo owner/name to fetch it from the repository.',
+    'local-discovery',
   );
 }

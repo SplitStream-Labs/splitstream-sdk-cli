@@ -3,14 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  checkReserveInvariant,
   collectStatus,
+  printStatus,
   resolveCycleIds,
   serializeStatus,
   type StatusFlags,
 } from '../src/commands/status.js';
+import type { FetchTextLike } from '../src/manifest.js';
 import {
   ADDRESS_A,
   ADDRESS_STRANGER,
@@ -58,6 +61,23 @@ function fakeClient(overrides: Record<string, unknown> = {}): SplitStreamClient 
   } as unknown as SplitStreamClient;
 }
 
+const spies: ReturnType<typeof vi.spyOn>[] = [];
+
+/** Captures everything `printStatus` writes, so output assertions are cheap. */
+function captureStdout(): () => string {
+  const chunks: string[] = [];
+  const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+    chunks.push(String(chunk));
+    return true;
+  });
+  spies.push(spy);
+  return () => chunks.join('');
+}
+
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore();
+});
+
 const META = {
   network: 'testnet',
   rpcUrl: 'https://soroban-testnet.stellar.org',
@@ -84,6 +104,18 @@ describe('resolveCycleIds', () => {
     expect(() => resolveCycleIds({ cycle: '-1' })).toThrow(/non-negative/);
     expect(() => resolveCycleIds({ cycles: '0' })).toThrow(/between 1 and 200/);
     expect(() => resolveCycleIds({ cycles: '1000' })).toThrow(/between 1 and 200/);
+  });
+
+  it('rejects trailing junk, decimals, and "+" signs instead of truncating them', () => {
+    // `parseInt` turned each of these into a usable-looking number.
+    for (const bad of ['3abc', '1.5', '1.9', '+3', '3.0', '1e3', '']) {
+      expect(() => resolveCycleIds({ cycle: bad }), `--cycle ${JSON.stringify(bad)}`).toThrow(
+        /--cycle must be a non-negative integer/,
+      );
+      expect(() => resolveCycleIds({ cycles: bad }), `--cycles ${JSON.stringify(bad)}`).toThrow(
+        /--cycles must be an integer between 1 and 200/,
+      );
+    }
   });
 });
 
@@ -151,14 +183,84 @@ describe('collectStatus', () => {
     expect(result.cycles[0]?.info).toBeNull();
   });
 
-  it('treats a missing manifest as "no extra context" rather than an error', async () => {
+  it('treats a missing manifest from local discovery as "no extra context" rather than an error', async () => {
+    const result = await collectStatus(
+      fakeClient(),
+      { cycle: '3' },
+      META,
+      manifestDirectory([]),
+    );
+    expect(result.manifest).toBeNull();
+    expect(result.manifestError).toBeNull();
+    expect(result.manifestNotFoundSource).toBeNull();
+  });
+
+  it('reports a missing manifest in an explicitly requested local --repo directory', async () => {
     const result = await collectStatus(
       fakeClient(),
       { cycle: '3', repo: manifestDirectory([]) },
       META,
     );
     expect(result.manifest).toBeNull();
-    expect(result.manifestError).toBeNull();
+    expect(result.manifestError).toMatch(/no cycle-3\.json found under/);
+    expect(result.manifestNotFoundSource).toBe('local-repo');
+  });
+
+  it('distinguishes an unreadable explicit --manifest path from a missing local manifest', async () => {
+    const missing = join(tmpdir(), 'splitstream-definitely-missing-manifest.json');
+    const result = await collectStatus(fakeClient(), { cycle: '3', manifest: missing }, META);
+
+    expect(result.manifest).toBeNull();
+    expect(result.manifestError).toMatch(/could not read the manifest at/);
+    expect(result.manifestError).toContain(missing);
+    expect(result.manifestNotFoundSource).toBe('explicit-manifest');
+  });
+
+  it('distinguishes a remote --repo 404 from "no local manifest found", keeping the HTTP reason', async () => {
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: false,
+      status: 404,
+      text: async () => 'Not Found',
+    });
+    const result = await collectStatus(
+      fakeClient(),
+      { cycle: '3', repo: 'owner/name' },
+      META,
+      process.cwd(),
+      { manifestFetchImpl: fetchImpl },
+    );
+
+    expect(result.manifest).toBeNull();
+    expect(result.manifestError).toMatch(/HTTP 404/);
+    expect(result.manifestError).toContain('raw.githubusercontent.com/owner/name/main/manifests/cycle-3.json');
+    expect(result.manifestNotFoundSource).toBe('remote-repo');
+  });
+
+  it('distinguishes a remote --repo network failure, keeping the underlying error text', async () => {
+    const fetchImpl: FetchTextLike = async () => {
+      throw new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com');
+    };
+    const result = await collectStatus(
+      fakeClient(),
+      { cycle: '3', repo: 'owner/name' },
+      META,
+      process.cwd(),
+      { manifestFetchImpl: fetchImpl },
+    );
+
+    expect(result.manifest).toBeNull();
+    expect(result.manifestError).toMatch(/could not reach GitHub.*ENOTFOUND/s);
+    expect(result.manifestNotFoundSource).toBe('remote-repo');
+  });
+
+  it('reports synthetic inconsistent reserve amounts instead of passing them through silently', async () => {
+    const client = fakeClient({ getAvailableFunds: async () => 1n });
+    const result = await collectStatus(client, { cycle: '3' }, META, manifestDirectory([]));
+
+    expect(result.reserveInvariant?.ok).toBe(false);
+    expect(result.reserveInvariant?.expectedAvailableFunds).toBe(4_978_654_322n);
+    expect(result.reserveInvariant?.discrepancy).toBe(1n - 4_978_654_322n);
+    expect(result.reserveInvariant?.balanceBelowLiabilities).toBe(false);
   });
 
   it('surfaces a malformed manifest instead of pretending it is missing', async () => {
@@ -170,6 +272,147 @@ describe('collectStatus', () => {
 
     expect(result.manifest).toBeNull();
     expect(result.manifestError).toMatch(/entries must be an array/);
+    expect(result.manifestNotFoundSource).toBeNull();
+  });
+});
+
+describe('checkReserveInvariant', () => {
+  const consistent = {
+    reserveBalance: 5_000_000_000n,
+    totalCredited: 12_345_678n,
+    vestingReserved: 9_000_000n,
+    availableFunds: 4_978_654_322n,
+  };
+
+  it('passes when balance = credited + vesting + available', () => {
+    const check = checkReserveInvariant(consistent);
+    expect(check.ok).toBe(true);
+    expect(check.expectedAvailableFunds).toBe(4_978_654_322n);
+    expect(check.discrepancy).toBe(0n);
+    expect(check.balanceBelowLiabilities).toBe(false);
+  });
+
+  it('fails when available funds do not reconcile with the other three amounts', () => {
+    const check = checkReserveInvariant({ ...consistent, availableFunds: 4_978_654_323n });
+    expect(check.ok).toBe(false);
+    expect(check.expectedAvailableFunds).toBe(4_978_654_322n);
+    expect(check.discrepancy).toBe(1n);
+    expect(check.balanceBelowLiabilities).toBe(false);
+  });
+
+  it('fails when the balance is below credited + vesting, even if available matches the subtraction', () => {
+    const check = checkReserveInvariant({
+      reserveBalance: 100n,
+      totalCredited: 60n,
+      vestingReserved: 50n,
+      availableFunds: -10n,
+    });
+    expect(check.ok).toBe(false);
+    expect(check.balanceBelowLiabilities).toBe(true);
+    expect(check.discrepancy).toBe(0n);
+  });
+
+  it('flags both failures at once for a thoroughly inconsistent synthetic result', () => {
+    const check = checkReserveInvariant({
+      reserveBalance: 100n,
+      totalCredited: 60n,
+      vestingReserved: 50n,
+      availableFunds: 999n,
+    });
+    expect(check.ok).toBe(false);
+    expect(check.balanceBelowLiabilities).toBe(true);
+    expect(check.expectedAvailableFunds).toBe(-10n);
+    expect(check.discrepancy).toBe(1_009n);
+  });
+});
+
+describe('printStatus', () => {
+  it('shows a passing reserve check and no invariant warning when amounts reconcile', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+    const output = captureStdout();
+
+    printStatus(result);
+
+    const printed = output();
+    expect(printed).toContain('ok (balance = credited + vesting + available)');
+    expect(printed).not.toContain('INCONSISTENT');
+    expect(printed).not.toContain('does not reconcile');
+  });
+
+  it('warns when available funds do not reconcile, naming the separate-RPC caveat', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const client = fakeClient({ getAvailableFunds: async () => 1n });
+    const result = await collectStatus(client, flags, META);
+    const output = captureStdout();
+
+    printStatus(result);
+
+    const printed = output();
+    expect(printed).toContain('INCONSISTENT - see warning below');
+    expect(printed).toContain('vault reserve invariant does not reconcile');
+    expect(printed).toContain('separate RPC calls');
+    expect(printed).toContain('re-run status to confirm');
+  });
+
+  it('warns when the token balance is below credited + vesting liabilities', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const client = fakeClient({ getReserveBalance: async () => 100n });
+    const result = await collectStatus(client, flags, META);
+    const output = captureStdout();
+
+    printStatus(result);
+
+    const printed = output();
+    expect(printed).toContain('vault reserve invariant violated');
+    expect(printed).toContain('less than');
+    expect(printed).toContain('credited + vesting liabilities');
+  });
+
+  it('reports a remote --repo failure as a fetch failure, not "no local manifest found"', async () => {
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: false,
+      status: 404,
+      text: async () => 'Not Found',
+    });
+    const result = await collectStatus(
+      fakeClient(),
+      { cycle: '3', repo: 'owner/name' },
+      META,
+      process.cwd(),
+      { manifestFetchImpl: fetchImpl },
+    );
+    const output = captureStdout();
+
+    printStatus(result);
+
+    const printed = output();
+    expect(printed).toContain('could not be fetched from the remote repository (--repo)');
+    expect(printed).toContain('HTTP 404');
+    expect(printed).not.toContain('no local manifest found');
+    expect(printed).not.toContain('could not be parsed');
+  });
+
+  it('reports an explicit --manifest failure with the requested-path wording', async () => {
+    const missing = join(tmpdir(), 'splitstream-definitely-missing-manifest.json');
+    const result = await collectStatus(fakeClient(), { cycle: '3', manifest: missing }, META);
+    const output = captureStdout();
+
+    printStatus(result);
+
+    const printed = output();
+    expect(printed).toContain('requested --manifest path could not be read');
+    expect(printed).toContain(missing);
+    expect(printed).not.toContain('no local manifest found');
+  });
+
+  it('keeps the "no local manifest found" wording for plain local discovery', async () => {
+    const result = await collectStatus(fakeClient(), { cycle: '3' }, META, manifestDirectory([]));
+    const output = captureStdout();
+
+    printStatus(result);
+
+    expect(output()).toContain('no local manifest found');
   });
 });
 
@@ -185,6 +428,13 @@ describe('serializeStatus', () => {
     expect(parsed.availableFunds).toBe('4978654322');
     expect(parsed.totalCredited).toBe('12345678');
     expect(parsed.vestingReserved).toBe('9000000');
+    expect(parsed.reserveInvariant).toEqual({
+      ok: true,
+      expectedAvailableFunds: '4978654322',
+      discrepancy: '0',
+      balanceBelowLiabilities: false,
+    });
+    expect(parsed.manifestNotFoundSource).toBeNull();
 
     const cycles = parsed.cycles as Array<Record<string, unknown>>;
     const info = cycles[0]?.info as Record<string, unknown>;

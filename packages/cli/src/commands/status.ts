@@ -11,8 +11,15 @@ import {
 import type { Command } from 'commander';
 
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
-import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
+import {
+  ManifestNotFoundError,
+  discoverManifestCycleIds,
+  loadManifest,
+  type FetchTextLike,
+  type ManifestNotFoundSource,
+} from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 
 /**
  * `splitstream status` - reads the chain and renders an operator view.
@@ -67,6 +74,26 @@ export interface ManifestSummary {
   readonly manifest: Manifest;
 }
 
+/**
+ * Result of checking the vault reserve invariant:
+ *
+ *   reserveBalance = totalCredited + vestingReserved + availableFunds
+ *
+ * The four amounts come from separate RPC reads, so a mismatch can also mean
+ * the ledger moved between reads - the check flags it for a human (and a
+ * re-run) rather than treating it as proof the vault is broken.
+ */
+export interface ReserveInvariantCheck {
+  /** True when the four reserve amounts reconcile exactly. */
+  readonly ok: boolean;
+  /** `reserveBalance - totalCredited - vestingReserved`. */
+  readonly expectedAvailableFunds: bigint;
+  /** `availableFunds - expectedAvailableFunds`; 0n when they reconcile. */
+  readonly discrepancy: bigint;
+  /** True when `reserveBalance < totalCredited + vestingReserved`. */
+  readonly balanceBelowLiabilities: boolean;
+}
+
 export interface StatusResult {
   readonly network: string;
   readonly rpcUrl: string;
@@ -79,11 +106,29 @@ export interface StatusResult {
   readonly availableFunds: bigint;
   readonly totalCredited: bigint;
   readonly vestingReserved: bigint;
+  /**
+   * Whether the four reserve amounts above reconcile. Computed by
+   * `collectStatus`; `printStatus`/`serializeStatus` recompute it when a
+   * hand-built result does not carry one.
+   */
+  readonly reserveInvariant?: ReserveInvariantCheck;
   readonly cycles: readonly CycleStatus[];
   readonly contributor: ContributorStatus | null;
   readonly manifest: ManifestSummary | null;
-  /** A malformed manifest is reported, never mistaken for a missing one. */
+  /**
+   * A malformed manifest is reported, never mistaken for a missing one.
+   * Likewise, a manifest the user explicitly asked for (via `--manifest`,
+   * a remote `--repo`, or a local `--repo` directory) that could not be
+   * loaded is reported here with its underlying reason. Only an ordinary
+   * local-discovery miss leaves this null.
+   */
   readonly manifestError: string | null;
+  /**
+   * Which lookup produced `manifestError` when it was a not-found failure,
+   * or null for a parse failure / no surfaced failure. Lets `printStatus`
+   * say "the remote fetch failed" instead of "no local manifest found".
+   */
+  readonly manifestNotFoundSource?: ManifestNotFoundSource | null;
 }
 
 /**
@@ -95,17 +140,10 @@ export interface StatusResult {
  */
 export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): number[] {
   if (flags.cycle !== undefined) {
-    const parsed = Number.parseInt(flags.cycle, 10);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`--cycle must be a non-negative integer, received "${flags.cycle}"`);
-    }
-    return [parsed];
+    return [parseStrictIntFlag(flags.cycle, { flag: '--cycle', min: 0 }) as number];
   }
 
-  const count = flags.cycles === undefined ? 5 : Number.parseInt(flags.cycles, 10);
-  if (!Number.isInteger(count) || count <= 0 || count > 200) {
-    throw new Error(`--cycles must be an integer between 1 and 200, received "${flags.cycles}"`);
-  }
+  const count = parseStrictIntFlag(flags.cycles, { flag: '--cycles', min: 1, max: 200 }) ?? 5;
 
   const known = discoverManifestCycleIds(cwd);
   const anchor = known.length > 0 ? (known[known.length - 1] as number) : count;
@@ -118,13 +156,39 @@ export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd())
   return ids;
 }
 
+/**
+ * Checks the reserve invariant over the four amounts `status` prints:
+ * `availableFunds` must equal `reserveBalance - totalCredited -
+ * vestingReserved`, and the balance must cover both liabilities. Pure, so
+ * tests can feed it synthetic inconsistent amounts.
+ */
+export function checkReserveInvariant(input: {
+  readonly reserveBalance: bigint;
+  readonly totalCredited: bigint;
+  readonly vestingReserved: bigint;
+  readonly availableFunds: bigint;
+}): ReserveInvariantCheck {
+  const expectedAvailableFunds = input.reserveBalance - input.totalCredited - input.vestingReserved;
+  const discrepancy = input.availableFunds - expectedAvailableFunds;
+  const balanceBelowLiabilities = input.reserveBalance < input.totalCredited + input.vestingReserved;
+  return {
+    ok: discrepancy === 0n && !balanceBelowLiabilities,
+    expectedAvailableFunds,
+    discrepancy,
+    balanceBelowLiabilities,
+  };
+}
+
 /** Reads everything `status` prints. Separated from printing so it is testable. */
 export async function collectStatus(
   client: SplitStreamClient,
   flags: StatusFlags,
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
+  deps: { manifestFetchImpl?: FetchTextLike } = {},
 ): Promise<StatusResult> {
+  // Parsed first so a malformed --cycle/--cycles fails before any RPC reads.
+  const cycleIds = resolveCycleIds(flags, cwd);
   const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
     await Promise.all([
       client.getTokenDecimals(),
@@ -133,7 +197,6 @@ export async function collectStatus(
       client.getTotalCredited(),
       client.getVestingReserved(),
     ]);
-  const cycleIds = resolveCycleIds(flags, cwd);
 
   const cycles: CycleStatus[] = [];
   for (const cycleId of cycleIds) {
@@ -172,6 +235,7 @@ export async function collectStatus(
 
   let manifest: ManifestSummary | null = null;
   let manifestError: string | null = null;
+  let manifestNotFoundSource: ManifestNotFoundSource | null = null;
   try {
     const anchoredCycle = cycles[cycles.length - 1]?.cycleId ?? 0;
     const loaded = await loadManifest({
@@ -179,6 +243,7 @@ export async function collectStatus(
       ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
       ...(flags.repo ? { repo: flags.repo } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(deps.manifestFetchImpl ? { fetchImpl: deps.manifestFetchImpl } : {}),
     });
     manifest = {
       source: loaded.source,
@@ -190,9 +255,19 @@ export async function collectStatus(
       manifest: loaded.manifest,
     };
   } catch (error) {
-    // A missing manifest is optional context. A manifest that exists but does
-    // not parse is a real signal (tampering, bad generation) and must surface.
-    if (!(error instanceof ManifestNotFoundError)) {
+    // A missing manifest found by ordinary local discovery is optional
+    // context. A manifest that exists but does not parse is a real signal
+    // (tampering, bad generation) and must surface - and so must a manifest
+    // the user explicitly asked for (an `--manifest` path, a local `--repo`
+    // checkout, or a remote `--repo` fetch) that could not be loaded: its
+    // reason (404, network failure, unreadable path, ...) is actionable in a
+    // way "no local manifest found" is not.
+    if (error instanceof ManifestNotFoundError) {
+      if (error.source !== 'local-discovery') {
+        manifestError = error.message;
+        manifestNotFoundSource = error.source;
+      }
+    } else {
       manifestError = error instanceof Error ? error.message : String(error);
     }
   }
@@ -204,10 +279,17 @@ export async function collectStatus(
     availableFunds,
     totalCredited,
     vestingReserved,
+    reserveInvariant: checkReserveInvariant({
+      reserveBalance,
+      totalCredited,
+      vestingReserved,
+      availableFunds,
+    }),
     cycles,
     contributor,
     manifest,
     manifestError,
+    manifestNotFoundSource,
   };
 }
 
@@ -232,18 +314,54 @@ export function printStatus(result: StatusResult): void {
   process.stdout.write(`${label('vault:')} ${result.vaultContractId}\n`);
   process.stdout.write(`${label('token:')} ${result.tokenContractId}\n\n`);
 
+  const reserveInvariant = result.reserveInvariant ?? checkReserveInvariant(result);
+  const fmt = (value: bigint): string => formatTokenAmountWithSeparators(value, decimals);
+
   process.stdout.write(
     `${heading('Vault reserve')}\n${renderTable(
       ['metric', 'value'],
       [
-        ['token balance (on hand)', formatTokenAmountWithSeparators(result.reserveBalance, decimals)],
-        ['credited to contributors', formatTokenAmountWithSeparators(result.totalCredited, decimals)],
-        ['vesting liability', formatTokenAmountWithSeparators(result.vestingReserved, decimals)],
-        ['available funds (sweepable)', formatTokenAmountWithSeparators(result.availableFunds, decimals)],
+        ['token balance (on hand)', fmt(result.reserveBalance)],
+        ['credited to contributors', fmt(result.totalCredited)],
+        ['vesting liability', fmt(result.vestingReserved)],
+        ['available funds (sweepable)', fmt(result.availableFunds)],
+        [
+          'reserve check',
+          reserveInvariant.ok
+            ? 'ok (balance = credited + vesting + available)'
+            : 'INCONSISTENT - see warning below',
+        ],
         ['token decimals', String(decimals)],
       ],
-    )}\n\n`,
+    )}\n`,
   );
+  if (!reserveInvariant.ok) {
+    // These four amounts are separate RPC reads, not one snapshot: a ledger
+    // change between reads can also produce a mismatch, so say that instead
+    // of declaring the vault broken.
+    if (reserveInvariant.balanceBelowLiabilities) {
+      process.stdout.write(
+        warn(
+          `vault reserve invariant violated: token balance on hand (${fmt(result.reserveBalance)}) is less than ` +
+            `credited + vesting liabilities (${fmt(result.totalCredited + result.vestingReserved)}). ` +
+            'The vault appears underfunded against what it owes.\n',
+        ),
+      );
+    }
+    if (reserveInvariant.discrepancy !== 0n) {
+      process.stdout.write(
+        warn(
+          `vault reserve invariant does not reconcile: available funds (${fmt(result.availableFunds)}) != ` +
+            `token balance (${fmt(result.reserveBalance)}) - credited (${fmt(result.totalCredited)}) - ` +
+            `vesting (${fmt(result.vestingReserved)}) = ${fmt(reserveInvariant.expectedAvailableFunds)} ` +
+            `(difference ${fmt(reserveInvariant.discrepancy)}). ` +
+            'These values are read in separate RPC calls, so a state change between reads can also explain ' +
+            'this; re-run status to confirm before trusting the sweepable amount.\n',
+        ),
+      );
+    }
+  }
+  process.stdout.write('\n');
 
   process.stdout.write(`${heading('Cycle distributions')}\n`);
   if (result.cycles.length === 0) {
@@ -327,11 +445,19 @@ export function printStatus(result: StatusResult): void {
       ),
     );
   } else if (result.manifestError !== null) {
-    process.stdout.write(
-      warn(
-        `the manifest was found but could not be parsed, so only chain state is shown: ${result.manifestError}`,
-      ) + '\n',
-    );
+    // A surfaced not-found failure names where it was looked for / fetched
+    // from; only a null source means "found, but it did not parse".
+    const lead =
+      result.manifestNotFoundSource === 'remote-repo'
+        ? 'the manifest could not be fetched from the remote repository (--repo), so only chain state is shown'
+        : result.manifestNotFoundSource === 'explicit-manifest'
+          ? 'the manifest at the requested --manifest path could not be read, so only chain state is shown'
+          : result.manifestNotFoundSource === 'local-repo'
+            ? 'no manifest was found in the requested --repo directory, so only chain state is shown'
+            : result.manifestNotFoundSource === 'local-discovery'
+              ? 'no local manifest found, so only chain state is shown'
+              : 'the manifest was found but could not be parsed, so only chain state is shown';
+    process.stdout.write(warn(`${lead}: ${result.manifestError}`) + '\n');
   } else {
     process.stdout.write(
       warn(
@@ -351,6 +477,16 @@ export function serializeStatus(result: StatusResult): string {
       availableFunds: result.availableFunds.toString(),
       totalCredited: result.totalCredited.toString(),
       vestingReserved: result.vestingReserved.toString(),
+      reserveInvariant: (() => {
+        const check = result.reserveInvariant ?? checkReserveInvariant(result);
+        return {
+          ok: check.ok,
+          expectedAvailableFunds: check.expectedAvailableFunds.toString(),
+          discrepancy: check.discrepancy.toString(),
+          balanceBelowLiabilities: check.balanceBelowLiabilities,
+        };
+      })(),
+      manifestNotFoundSource: result.manifestNotFoundSource ?? null,
       cycles: result.cycles.map((cycle) => ({
         cycleId: cycle.cycleId,
         hasClaimed: cycle.hasClaimed,
