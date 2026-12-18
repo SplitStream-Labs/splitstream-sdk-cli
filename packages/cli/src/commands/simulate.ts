@@ -208,8 +208,8 @@ function requestedRepos(flags: SimulateFlags): string[] {
  *
  * An explicit `--since` wins. Otherwise, for cycle *N* the boundary is the
  * `generatedAt` of cycle *N-1*'s manifest - the same source of truth
- * splitstream-actions uses. When that manifest cannot be read, no window is
- * applied and every merged PR is considered.
+ * splitstream-actions uses. When that manifest is missing, no window is
+ * applied and every merged PR is considered. Other manifest errors are fatal.
  */
 async function resolveSince(
   flags: SimulateFlags,
