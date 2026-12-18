@@ -18,6 +18,7 @@ import {
 } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
 import { readLedgerPublicKey, resolveSigner, type Signer, type WalletKind } from '../wallet.js';
 
@@ -73,11 +74,7 @@ function parseCycleId(value: string | undefined): number {
   if (value === undefined) {
     throw new Error('--cycle <id> is required; there is no way to guess which cycle to claim');
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: '--cycle', min: 0 }) as number;
 }
 
 function parseWalletKind(value: string | undefined): WalletKind | undefined {

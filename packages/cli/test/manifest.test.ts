@@ -202,6 +202,56 @@ describe('loadManifest remote branch', () => {
   });
 });
 
+describe('ManifestNotFoundError source', () => {
+  it('tags an unreadable explicit --manifest path as explicit-manifest', async () => {
+    const { error } = await rejection(
+      loadManifest({ cycleId: 3, manifestPath: join(tmpdir(), 'splitstream-no-such-manifest.json') }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestNotFoundError);
+    expect((error as ManifestNotFoundError).source).toBe('explicit-manifest');
+  });
+
+  it('tags a missing manifest in a local --repo checkout as local-repo', async () => {
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: manifestDirectory([]) }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestNotFoundError);
+    expect((error as ManifestNotFoundError).source).toBe('local-repo');
+    expect(message).toMatch(/no cycle-3\.json found under/);
+  });
+
+  it('tags remote 404 and network failures as remote-repo, keeping the reason in the message', async () => {
+    const notFound = remoteFetch('Not Found', { ok: false, status: 404 });
+    const httpFailure = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl: notFound.fetchImpl }),
+    );
+    expect(httpFailure.error).toBeInstanceOf(ManifestNotFoundError);
+    expect((httpFailure.error as ManifestNotFoundError).source).toBe('remote-repo');
+    expect(httpFailure.message).toMatch(/HTTP 404/);
+
+    const fetchImpl: FetchTextLike = async () => {
+      throw new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com');
+    };
+    const networkFailure = await rejection(loadManifest({ cycleId: 3, repo: REPO, fetchImpl }));
+    expect(networkFailure.error).toBeInstanceOf(ManifestNotFoundError);
+    expect((networkFailure.error as ManifestNotFoundError).source).toBe('remote-repo');
+    expect(networkFailure.message).toMatch(/ENOTFOUND/);
+  });
+
+  it('tags an ordinary local-discovery miss as local-discovery', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'splitstream-discovery-'));
+    try {
+      const { error } = await rejection(withCwd(cwd, () => loadManifest({ cycleId: 3 })));
+      expect(error).toBeInstanceOf(ManifestNotFoundError);
+      expect((error as ManifestNotFoundError).source).toBe('local-discovery');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('loadManifest when nothing is found', () => {
   it('lists every candidate path it looked at', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'splitstream-none-'));

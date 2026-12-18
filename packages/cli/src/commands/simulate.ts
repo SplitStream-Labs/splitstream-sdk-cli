@@ -22,6 +22,7 @@ import {
 } from '../contributions.js';
 import { loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 
 /**
  * `splitstream simulate` - a dry run that never touches the chain.
@@ -124,21 +125,11 @@ export function readAddressMap(path: string | undefined): Record<string, string>
 }
 
 function parsePositiveInt(value: string | undefined, name: string): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    throw new Error(`${name} must be a positive integer, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: name, min: 1 });
 }
 
 function parseDecimals(value: string | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 38) {
-    throw new Error(`--decimals must be an integer between 0 and 38, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: '--decimals', min: 0, max: 38 });
 }
 
 function requestedRepos(flags: SimulateFlags): string[] {
@@ -199,11 +190,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
   let poolAmount: bigint | null = null;
 
   if (flags.cycle !== undefined) {
-    const parsed = Number.parseInt(flags.cycle, 10);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`--cycle must be a non-negative integer, received "${flags.cycle}"`);
-    }
-    cycleId = parsed;
+    cycleId = parseStrictIntFlag(flags.cycle, { flag: '--cycle', min: 0 }) ?? null;
   }
 
   // A manifest supplies the cycle id and pool. It never supplies token

@@ -2,7 +2,13 @@ import { writeFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { buildSimulation, readAddressMap, serializeSimulation } from '../src/commands/simulate.js';
+import {
+  buildSimulation,
+  readAddressMap,
+  runSimulate,
+  serializeSimulation,
+  type SimulateFlags,
+} from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
 import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
 
@@ -150,6 +156,39 @@ describe('serializeSimulation', () => {
 
     const cost = parsed.cost as Record<string, unknown>;
     expect(typeof cost.totalStroops).toBe('string');
+  });
+});
+
+describe('runSimulate flag parsing', () => {
+  function simulateFlags(extra: Partial<SimulateFlags> = {}): SimulateFlags {
+    return { repo: [REPO], pool: '100', ...extra };
+  }
+
+  it('rejects --cycle values parseInt would have silently truncated', async () => {
+    for (const bad of ['3abc', '1.9', '+3', '3.0', '-1']) {
+      await expect(
+        runSimulate(simulateFlags({ cycle: bad })),
+        `--cycle ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--cycle must be a non-negative integer/);
+    }
+  });
+
+  it('rejects --decimals junk before any network work', async () => {
+    for (const bad of ['7abc', '1.5', '+7', '7.0', '39', '-1']) {
+      await expect(
+        runSimulate(simulateFlags({ decimals: bad })),
+        `--decimals ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--decimals must be an integer between 0 and 38/);
+    }
+  });
+
+  it('rejects --max-prs junk before fetching pull requests', async () => {
+    for (const bad of ['300abc', '1.9', '+300', '0']) {
+      await expect(
+        runSimulate(simulateFlags({ maxPrs: bad })),
+        `--max-prs ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--max-prs must be a positive integer/);
+    }
   });
 });
 
