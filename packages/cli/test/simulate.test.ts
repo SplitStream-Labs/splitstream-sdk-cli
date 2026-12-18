@@ -1,10 +1,12 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
+import { formatTokenAmountWithSeparators } from '@splitstream/sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   assertManifestMatchesCycle,
   buildSimulation,
+  printSimulation,
   readAddressMap,
   resolveSince,
   runSimulate,
@@ -326,6 +328,76 @@ describe('resolveSince across repos', () => {
     const result = await runSimulate({ cycle: '5', pool: '100', repo: [FIRST, SECOND] });
 
     expect(result.since).toBe('2026-10-01T00:00:00.000Z');
+  });
+});
+
+describe('printSimulation', () => {
+  /** Captures stdout with any terminal styling removed. */
+  function captureStdout(): () => string {
+    const chunks: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    return () => chunks.join('').replace(/\u001b\[[0-9;]*m/g, '');
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function simulate(pullRequests: readonly MergedPullRequest[]) {
+    return buildSimulation({
+      repos: [REPO],
+      pullRequests,
+      poolAmount: 1_000_000_000n,
+      tokenDecimals: 7,
+      cycleId: 4,
+    });
+  }
+
+  it('still prints the dust remainder and cost estimate when no issue qualifies', () => {
+    const result = simulate([pullRequest({ body: 'no closing keyword here' })]);
+    const pool = formatTokenAmountWithSeparators(1_000_000_000n, 7);
+
+    const output = captureStdout();
+    printSimulation(result);
+    const text = output();
+
+    expect(text).toContain('no contributor qualifies and nothing would be allocated');
+    expect(text).toContain(`dust remainder: ${pool} (the entire pool stays in the vault)`);
+    expect(text).toContain('Estimated post_cycle_root cost');
+    expect(text).toContain(`${result.cost.totalStroops.toString()} stroops (${result.cost.totalXlm} XLM)`);
+    expect(text).toContain('fixed baseline cost of the call alone');
+    expect(text).toContain('Assumptions:');
+    expect(text).not.toContain('est. amount');
+    expect(text).not.toContain('nothing to simulate');
+  });
+
+  it('prints the same blocks when there are no merged pull requests at all', () => {
+    const output = captureStdout();
+    printSimulation(simulate([]));
+    const text = output();
+
+    expect(text).toContain('merged PRs: 0');
+    expect(text).toContain('(the entire pool stays in the vault)');
+    expect(text).toContain('Estimated post_cycle_root cost');
+  });
+
+  it('prints allocations without the empty-cycle wording when someone qualifies', () => {
+    const result = simulate([pullRequest()]);
+
+    const output = captureStdout();
+    printSimulation(result);
+    const text = output();
+
+    expect(text).toContain('est. amount');
+    expect(text).toContain('@ada');
+    expect(text).toContain(`dust remainder: ${formatTokenAmountWithSeparators(result.dustRemainder, 7)}\n`);
+    expect(text).toContain('Estimated post_cycle_root cost');
+    expect(text).not.toContain('entire pool stays in the vault');
+    expect(text).not.toContain('fixed baseline cost');
+    expect(text).not.toContain('no contributor qualifies');
   });
 });
 

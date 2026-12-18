@@ -330,7 +330,14 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
   });
 }
 
-function printSimulation(result: SimulationResult): void {
+/**
+ * Prints a simulation as tables.
+ *
+ * The dust remainder and cost estimate are printed even when nobody
+ * qualified: the whole pool is dust then, and the baseline cost of posting a
+ * cycle root is still worth knowing.
+ */
+export function printSimulation(result: SimulationResult): void {
   const decimals = result.tokenDecimals;
   process.stdout.write(`\n${heading(`Simulation - ${result.repos.join(', ')}`)}\n`);
   process.stdout.write(
@@ -343,31 +350,36 @@ function printSimulation(result: SimulationResult): void {
   );
   process.stdout.write(`${label('issues closed:')} ${result.totalIssuesClosed}\n\n`);
 
-  if (result.allocations.length === 0) {
+  const nobodyQualified = result.allocations.length === 0;
+
+  if (nobodyQualified) {
     process.stdout.write(
-      warn('no merged pull request closed an issue with a closing keyword; nothing to simulate.\n'),
+      warn(
+        'no merged pull request closed an issue with a closing keyword, so no contributor qualifies ' +
+          'and nothing would be allocated.\n',
+      ),
     );
-    return;
+  } else {
+    const rows = result.allocations.map((entry, index) => [
+      String(index + 1),
+      `@${entry.github}`,
+      entry.address ? truncateAddress(entry.address) : chalk.yellow('unmapped'),
+      String(entry.issuesClosed),
+      `${entry.sharePercent}%`,
+      formatTokenAmountWithSeparators(entry.amount, decimals),
+    ]);
+
+    process.stdout.write(
+      `${renderTable(
+        ['#', 'contributor', 'stellar address', 'issues closed', 'share', 'est. amount'],
+        rows,
+      )}\n`,
+    );
   }
 
-  const rows = result.allocations.map((entry, index) => [
-    String(index + 1),
-    `@${entry.github}`,
-    entry.address ? truncateAddress(entry.address) : chalk.yellow('unmapped'),
-    String(entry.issuesClosed),
-    `${entry.sharePercent}%`,
-    formatTokenAmountWithSeparators(entry.amount, decimals),
-  ]);
-
   process.stdout.write(
-    `${renderTable(
-      ['#', 'contributor', 'stellar address', 'issues closed', 'share', 'est. amount'],
-      rows,
-    )}\n`,
-  );
-
-  process.stdout.write(
-    `\n${label('dust remainder:')} ${formatTokenAmountWithSeparators(result.dustRemainder, decimals)}\n`,
+    `\n${label('dust remainder:')} ${formatTokenAmountWithSeparators(result.dustRemainder, decimals)}` +
+      `${nobodyQualified ? ' (the entire pool stays in the vault)' : ''}\n`,
   );
 
   if (result.unmappedContributors.length > 0) {
@@ -394,6 +406,11 @@ function printSimulation(result: SimulationResult): void {
       ],
     ) + '\n',
   );
+  if (nobodyQualified) {
+    process.stdout.write(
+      note('No contributors qualified, so this is the fixed baseline cost of the call alone.\n'),
+    );
+  }
   process.stdout.write(note('Assumptions:\n'));
   for (const assumption of result.cost.assumptions) {
     process.stdout.write(note(`  - ${assumption}\n`));
