@@ -186,8 +186,9 @@ async function resolveSince(
       ...(flags.ref ? { gitRef: flags.ref } : {}),
     });
     return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof ManifestNotFoundError) return undefined;
+    throw error;
   }
 }
 
