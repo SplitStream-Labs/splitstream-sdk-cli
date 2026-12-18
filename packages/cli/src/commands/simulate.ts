@@ -191,6 +191,27 @@ async function resolveSince(
   }
 }
 
+/**
+ * Rejects an explicit `--manifest` that belongs to a different cycle than
+ * `--cycle`. Without this, the manifest's id would silently replace the one the
+ * user asked for, and both the output and the window lookup would describe the
+ * wrong cycle.
+ *
+ * @param requestedCycleId - the parsed `--cycle`, or null when it was not given
+ */
+export function assertManifestMatchesCycle(
+  requestedCycleId: number | null,
+  manifestCycleId: number,
+  source: string,
+): void {
+  if (requestedCycleId === null || requestedCycleId === manifestCycleId) return;
+  throw new Error(
+    `--cycle ${requestedCycleId} does not match the manifest at ${source}, which is for cycle ` +
+      `${manifestCycleId}. Pass the cycle ${requestedCycleId} manifest, or drop --cycle to simulate ` +
+      `cycle ${manifestCycleId}.`,
+  );
+}
+
 export async function runSimulate(flags: SimulateFlags): Promise<SimulationResult> {
   const config = loadConfig({ verbose: flags.verbose === true });
   const repos = requestedRepos(flags);
@@ -216,6 +237,9 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         ...(repos[0] ? { repo: repos[0] } : {}),
         ...(flags.ref ? { gitRef: flags.ref } : {}),
       });
+      if (flags.manifest) {
+        assertManifestMatchesCycle(cycleId, loaded.manifest.cycleId, loaded.source);
+      }
       cycleId = loaded.manifest.cycleId;
       poolAmount = loaded.manifest.poolAmount;
       process.stderr.write(

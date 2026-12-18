@@ -1,8 +1,14 @@
 import { writeFileSync } from 'node:fs';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { buildSimulation, readAddressMap, serializeSimulation } from '../src/commands/simulate.js';
+import {
+  assertManifestMatchesCycle,
+  buildSimulation,
+  readAddressMap,
+  runSimulate,
+  serializeSimulation,
+} from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
 import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
 
@@ -124,6 +130,71 @@ describe('buildSimulation', () => {
       pullRequests: [pullRequest()],
     });
     expect(result.since).toBe('2026-08-01T00:00:00Z');
+  });
+});
+
+describe('assertManifestMatchesCycle', () => {
+  it('accepts a manifest for the requested cycle, or no --cycle at all', () => {
+    expect(() => assertManifestMatchesCycle(3, 3, 'cycle-3.json')).not.toThrow();
+    expect(() => assertManifestMatchesCycle(null, 3, 'cycle-3.json')).not.toThrow();
+  });
+
+  it('names both cycle ids and the manifest when they disagree', () => {
+    expect(() => assertManifestMatchesCycle(5, 3, 'manifests/cycle-3.json')).toThrow(
+      /--cycle 5 does not match the manifest at manifests\/cycle-3\.json, which is for cycle 3/,
+    );
+  });
+
+  it('treats cycle 0 as a real request rather than "not given"', () => {
+    expect(() => assertManifestMatchesCycle(0, 1, 'cycle-1.json')).toThrow(/--cycle 0/);
+  });
+});
+
+describe('runSimulate with --cycle and --manifest', () => {
+  /**
+   * GitHub is stubbed: the PR list comes back empty and every raw manifest
+   * lookup (the previous-cycle window) is a 404, so these tests stay offline.
+   */
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn(async (url: string) =>
+      url.includes('raw.githubusercontent.com')
+        ? { ok: false, status: 404, text: async () => '', json: async () => null }
+        : { ok: true, status: 200, text: async () => '[]', json: async () => [] },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('simulates the requested cycle when the manifest agrees', async () => {
+    const result = await runSimulate({
+      cycle: '3',
+      manifest: writeManifestFile({ cycleId: 3 }),
+      repo: [REPO],
+    });
+
+    expect(result.cycleId).toBe(3);
+    expect(result.poolAmount).toBe(100_000_000n);
+  });
+
+  it('takes the cycle id from the manifest when --cycle is omitted', async () => {
+    const result = await runSimulate({ manifest: writeManifestFile({ cycleId: 7 }), repo: [REPO] });
+    expect(result.cycleId).toBe(7);
+  });
+
+  it('refuses a manifest for a different cycle before reading any pull requests', async () => {
+    const path = writeManifestFile({ cycleId: 3 });
+
+    await expect(runSimulate({ cycle: '5', manifest: path, repo: [REPO] })).rejects.toThrow(
+      /--cycle 5 does not match the manifest at .*cycle-3\.json, which is for cycle 3/,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
