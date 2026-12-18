@@ -4,6 +4,7 @@
   "private": true,
   "description": "Operational cockpit for simulating, checking, and claiming SplitStream payouts.",
   "license": "MIT",
+  "packageManager": "npm@10.9.2",
   "engines": {
     "node": ">=20"
   },

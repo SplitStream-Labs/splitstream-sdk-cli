@@ -75,3 +75,16 @@ node packages/cli/dist/index.js --help
 The manifest written by `splitstream-actions` is the source of truth. See the
 README's "Cycles and manifests" section for the exact shape. Do not add fields
 (no `version`, no `tokenDecimals`) without changing the writer first.
+
+## Releasing
+
+Releases are automated via `.github/workflows/release.yml` when a version tag (`v*`) is pushed (or via manual `workflow_dispatch`):
+
+1. Bump the package version(s) and update the changelog.
+2. Commit and push a matching `v<version>` tag.
+3. The workflow runs `npm ci`, `npm run typecheck`, `npm test`, and `npm run build`, verifies the tag matches `packages/sdk/package.json`, and publishes `@splitstream/sdk` with `--provenance` using `NPM_TOKEN`.
+
+## Package Manager & Node.js
+
+- Root `package.json` pins `packageManager` (`npm@10.9.2`) for Corepack consistency (`corepack enable`).
+- Minimum supported Node.js version is `>=20` (`engines.node`); CI runs on Node.js 24.
