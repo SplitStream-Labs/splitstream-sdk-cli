@@ -343,6 +343,25 @@ function findDuplicateAddresses(entries: readonly ManifestEntry[]): string[] {
   return [...duplicates];
 }
 
+function validateVesting(info: VestingInfo): VestingInfo {
+  if (info.total < 0n) {
+    throw new ManifestParseError('vesting.total must be non-negative');
+  }
+  if (info.claimed < 0n) {
+    throw new ManifestParseError('vesting.claimed must be non-negative');
+  }
+  if (info.startLedger < 0) {
+    throw new ManifestParseError('vesting.startLedger must be non-negative');
+  }
+  if (info.durationLedgers < 0) {
+    throw new ManifestParseError('vesting.durationLedgers must be non-negative');
+  }
+  if (info.claimed > info.total) {
+    throw new ManifestParseError('vesting.claimed cannot exceed vesting.total');
+  }
+  return info;
+}
+
 /**
  * Normalizes the value returned by the vault's `get_vesting`.
  *
@@ -359,17 +378,17 @@ export function parseVesting(value: unknown): VestingInfo | null {
 
   if (Array.isArray(value)) {
     if (value.length === 0) return null;
-    if (value.length < 4) {
+    if (value.length !== 4) {
       throw new ManifestParseError(
-        `get_vesting returned a ${value.length}-element tuple; expected at least 4 elements`,
+        `get_vesting returned a ${value.length}-element tuple; expected 4 elements`,
       );
     }
-    return {
+    return validateVesting({
       total: asBigIntAmount(value[0], 'vesting.total'),
       claimed: asBigIntAmount(value[1], 'vesting.claimed'),
       startLedger: asInteger(value[2], 'vesting.startLedger'),
       durationLedgers: asInteger(value[3], 'vesting.durationLedgers'),
-    };
+    });
   }
 
   if (value instanceof Map) {
@@ -381,15 +400,32 @@ export function parseVesting(value: unknown): VestingInfo | null {
   const claimed = pick(record, ['claimed', 'claimedAmount', 'claimed_amount']);
   const startLedger = pick(record, ['startLedger', 'start_ledger', 'start']);
   const duration = pick(record, ['durationLedgers', 'duration_ledgers', 'duration']);
-  if (total === undefined && claimed === undefined && startLedger === undefined) {
+  if (
+    total === undefined &&
+    claimed === undefined &&
+    startLedger === undefined &&
+    duration === undefined
+  ) {
     return null;
   }
-  return {
-    total: asBigIntAmount(total ?? 0n, 'vesting.total'),
-    claimed: asBigIntAmount(claimed ?? 0n, 'vesting.claimed'),
-    startLedger: asInteger(startLedger ?? 0, 'vesting.startLedger'),
-    durationLedgers: asInteger(duration ?? 0, 'vesting.durationLedgers'),
-  };
+
+  const missing: string[] = [];
+  if (total === undefined) missing.push('total');
+  if (claimed === undefined) missing.push('claimed');
+  if (startLedger === undefined) missing.push('startLedger');
+  if (duration === undefined) missing.push('durationLedgers');
+  if (missing.length > 0) {
+    throw new ManifestParseError(
+      `get_vesting returned a partial schedule missing ${missing.join(', ')}`,
+    );
+  }
+
+  return validateVesting({
+    total: asBigIntAmount(total, 'vesting.total'),
+    claimed: asBigIntAmount(claimed, 'vesting.claimed'),
+    startLedger: asInteger(startLedger, 'vesting.startLedger'),
+    durationLedgers: asInteger(duration, 'vesting.durationLedgers'),
+  });
 }
 
 /** Finds a contributor entry by Stellar address, or by GitHub handle as a fallback. */

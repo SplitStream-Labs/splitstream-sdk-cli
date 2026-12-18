@@ -169,6 +169,96 @@ describe('parseVesting', () => {
     ]);
     expect(parseVesting(map)).toEqual({ total: 5n, claimed: 1n, startLedger: 2, durationLedgers: 3 });
   });
+
+  it('preserves bigint amounts above the safe integer range', () => {
+    const total = 10_000_000_000_000_000_000n;
+    const claimed = 9_007_199_254_740_993n;
+    expect(
+      parseVesting({ total, claimed, start_ledger: 100, duration_ledgers: 17280 }),
+    ).toEqual({ total, claimed, startLedger: 100, durationLedgers: 17280 });
+    expect(parseVesting([total, claimed, 100, 17280])).toEqual({
+      total,
+      claimed,
+      startLedger: 100,
+      durationLedgers: 17280,
+    });
+  });
+
+  it.each<{ label: string; input: unknown; message: RegExp }>([
+    {
+      label: 'negative total in object',
+      input: { total: -1n, claimed: 0n, startLedger: 0, durationLedgers: 10 },
+      message: /vesting\.total must be non-negative/,
+    },
+    {
+      label: 'negative claimed in tuple',
+      input: [100n, -5n, 0, 10],
+      message: /vesting\.claimed must be non-negative/,
+    },
+    {
+      label: 'negative startLedger',
+      input: { total: 100n, claimed: 0n, startLedger: -1, durationLedgers: 10 },
+      message: /vesting\.startLedger must be non-negative/,
+    },
+    {
+      label: 'negative durationLedgers',
+      input: { total: 100n, claimed: 0n, startLedger: 0, durationLedgers: -10 },
+      message: /vesting\.durationLedgers must be non-negative/,
+    },
+    {
+      label: 'claimed exceeds total in object',
+      input: { total: 100n, claimed: 101n, startLedger: 0, durationLedgers: 10 },
+      message: /vesting\.claimed cannot exceed vesting\.total/,
+    },
+    {
+      label: 'claimed exceeds total above safe integer range in tuple',
+      input: [9_007_199_254_740_993n, 9_007_199_254_740_994n, 0, 10],
+      message: /vesting\.claimed cannot exceed vesting\.total/,
+    },
+    {
+      label: 'missing tuple elements (3 elements)',
+      input: [100n, 0n, 1],
+      message: /3-element tuple; expected 4 elements/,
+    },
+    {
+      label: 'extra tuple elements (5 elements)',
+      input: [100n, 0n, 1, 10, 'extra'],
+      message: /5-element tuple; expected 4 elements/,
+    },
+    {
+      label: 'partial object missing durationLedgers',
+      input: { total: 100n, claimed: 0n, startLedger: 1 },
+      message: /partial schedule missing durationLedgers/,
+    },
+    {
+      label: 'partial object with only durationLedgers',
+      input: { durationLedgers: 10 },
+      message: /partial schedule missing total, claimed, startLedger/,
+    },
+    {
+      label: 'non-integer float durationLedgers',
+      input: { total: 100n, claimed: 0n, startLedger: 1, durationLedgers: 1.5 },
+      message: /vesting\.durationLedgers must be an integer/,
+    },
+    {
+      label: 'non-integer string durationLedgers',
+      input: [100n, 0n, 1, '1.5'],
+      message: /vesting\.durationLedgers must be an integer/,
+    },
+    {
+      label: 'NaN durationLedgers',
+      input: { total: 100n, claimed: 0n, startLedger: 1, durationLedgers: Number.NaN },
+      message: /vesting\.durationLedgers must be an integer/,
+    },
+    {
+      label: 'unsafe integer number amount',
+      input: { total: 9_007_199_254_740_993, claimed: 0n, startLedger: 1, durationLedgers: 10 },
+      message: /exceeds the safe integer range/,
+    },
+  ])('rejects $label', ({ input, message }) => {
+    expect(() => parseVesting(input)).toThrowError(ManifestParseError);
+    expect(() => parseVesting(input)).toThrowError(message);
+  });
 });
 
 describe('address validators', () => {
