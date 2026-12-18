@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { truncateAddress } from '@splitstream/sdk';
 import { describe, expect, it } from 'vitest';
 
-import { mapWithConcurrency } from '../src/commands/report.js';
+import { mapWithConcurrency } from '../src/concurrency.js';
 import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
 import {
   ADDRESS_A,
