@@ -54,6 +54,7 @@ closed, estimates the pro-rata payout, and estimates the cost of the eventual
 | `--map <path>` | — | JSON map of GitHub handle → Stellar address |
 | `--max-prs <n>` | `300` | Maximum merged pull requests to consider |
 | `--json` | off | Print the result as JSON instead of a table |
+| `--explain` | off | Print JSON with per-contributor PR and closing-issue provenance |
 
 `--repo` may be repeated or take several values (`--repo a/b c/d`). With no
 `--repo` at all, the `origin` remote of the working directory is used, and the
@@ -62,6 +63,11 @@ command fails with a clear message if it cannot determine one.
 `--cycle` must be a non-negative integer, `--max-prs` a positive integer, and
 `--since` a valid ISO 8601 timestamp; anything else is rejected before any
 network call.
+
+`--explain` prints JSON and adds a `provenance` array. Each contributor item contains
+`github`, `repos`, and `pullRequests`; each pull request includes its `repo`,
+`number`, `url`, `author`, and `closingIssues` (issue `number` and GitHub `url`).
+Without `--explain`, the JSON schema is unchanged.
 
 ## `splitstream status`
 
@@ -102,7 +108,7 @@ transactions.
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
-| `-y, --yes` | off | Skip the confirmation prompt |
+| `-y, --yes` | off | Skip both confirmations and withdraw after claiming |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
@@ -114,6 +120,10 @@ transactions.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
 the local testnet key if one is configured, otherwise the connected Ledger
 device, matched against the manifest before anything is signed.
+With `--yes`, both confirmation prompts are skipped and the command submits
+`withdraw` after `credit_claim`. Pass `--no-withdraw` to leave the credited
+balance in the vault. Without `--yes`, declining the withdrawal prompt leaves
+the credit in the vault and does not submit a withdrawal.
 
 `claim` has no `--json` flag: it is an interactive signing flow, and its output
 is the transaction hashes it submitted.

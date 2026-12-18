@@ -184,6 +184,12 @@ splitstream simulate --repo owner/name --repo owner/other --manifest manifests/c
 | `--map <path>` | JSON object of `handle -> Stellar address` |
 | `--max-prs <n>` | Maximum merged pull requests to consider (default `300`) |
 | `--json` | Machine-readable output |
+| `--explain` | Print JSON with contributor and PR/closing-issue provenance |
+
+`--explain` prints expanded JSON with a `provenance` array containing each
+contributor's repositories and pull requests (repo, number, URL and author),
+plus the closing issue numbers and GitHub URLs. Without it, default JSON output
+remains unchanged.
 
 #### `splitstream report`
 
@@ -221,9 +227,13 @@ splitstream claim --cycle 3 --repo owner/name --wallet hardware
 | `--manifest`, `--repo`, `--ref` | Where to read the manifest from |
 | `--contributor <address\|handle>` | Who is claiming; defaults to the signing wallet |
 | `--wallet local\|hardware` | Signing method (defaults to a prompt) |
-| `-y, --yes` | Skip the confirmation prompt |
+| `-y, --yes` | Skip both confirmations and withdraw after claiming |
 | `--force` | Proceed even when the recomputed root disagrees with the manifest |
 | `--no-withdraw` | Stop after `credit_claim` |
+
+`--yes` submits both `credit_claim` and `withdraw` without prompting. Use
+`--no-withdraw` with it to stop after the credit. Without `--yes`, declining the
+withdrawal confirmation leaves the credited balance in the vault.
 
 ### For everyone
 

@@ -133,7 +133,7 @@ describe('runClaim', () => {
     const { client, built, submitted } = fakeClient();
     const output = captureStdout();
 
-    await runClaim(baseFlags(manifest), { client, confirm: async () => false });
+    await runClaim(baseFlags(manifest, { withdraw: false }), { client, confirm: async () => false });
 
     expect(built).toEqual(['credit_claim']);
     expect(submitted).toHaveLength(1);
@@ -152,12 +152,40 @@ describe('runClaim', () => {
     const { client, built, submitted } = fakeClient();
     const output = captureStdout();
 
-    await runClaim(baseFlags(manifest), { client, confirm: async () => true });
+    const confirm = vi.fn(async () => true);
+    await runClaim(baseFlags(manifest, { yes: false }), { client, confirm });
 
     expect(built).toEqual(['credit_claim', 'withdraw']);
     expect(submitted).toHaveLength(2);
+    expect(confirm).toHaveBeenCalledTimes(2);
     expect(output()).toContain('Both steps are complete (2 transactions, 2 signatures)');
     expect(output()).toContain('withdraw');
+  });
+
+  it('submits both transactions without either confirmation when --yes is passed', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted } = fakeClient();
+    const confirm = vi.fn(async () => false);
+
+    await runClaim(baseFlags(manifest, { yes: true }), { client, confirm });
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(built).toEqual(['credit_claim', 'withdraw']);
+    expect(submitted).toHaveLength(2);
+  });
+
+  it('does not withdraw when the user declines the interactive withdrawal prompt', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted } = fakeClient();
+    const confirm = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await runClaim(baseFlags(manifest, { yes: false }), { client, confirm });
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(built).toEqual(['credit_claim']);
+    expect(submitted).toHaveLength(1);
   });
 
   it('stops after credit_claim when --no-withdraw is passed', async () => {
@@ -189,7 +217,10 @@ describe('runClaim', () => {
     const { client, submitted } = fakeClient();
     const output = captureStdout();
 
-    await runClaim(baseFlags(manifest, { force: true }), { client, confirm: async () => false });
+    await runClaim(baseFlags(manifest, { force: true, withdraw: false }), {
+      client,
+      confirm: async () => false,
+    });
 
     expect(submitted).toHaveLength(1);
     expect(output()).toContain('MISMATCH');
