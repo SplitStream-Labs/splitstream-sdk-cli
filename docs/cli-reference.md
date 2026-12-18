@@ -108,7 +108,7 @@ transactions.
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
-| `-y, --yes` | off | Skip the confirmation prompt |
+| `-y, --yes` | off | Skip both confirmations and withdraw after claiming |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
@@ -120,6 +120,10 @@ transactions.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
 the local testnet key if one is configured, otherwise the connected Ledger
 device, matched against the manifest before anything is signed.
+With `--yes`, both confirmation prompts are skipped and the command submits
+`withdraw` after `credit_claim`. Pass `--no-withdraw` to leave the credited
+balance in the vault. Without `--yes`, declining the withdrawal prompt leaves
+the credit in the vault and does not submit a withdrawal.
 
 `claim` has no `--json` flag: it is an interactive signing flow, and its output
 is the transaction hashes it submitted.

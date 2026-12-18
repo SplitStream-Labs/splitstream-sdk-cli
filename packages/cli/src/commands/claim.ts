@@ -306,10 +306,12 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     return;
   }
 
-  const wantsWithdraw = await confirm(
-    'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
-    true,
-  );
+  const wantsWithdraw =
+    flags.yes === true ||
+    (await confirm(
+      'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
+      true,
+    ));
   if (!wantsWithdraw) {
     process.stdout.write(
       note('\nFine - the balance is credited. Run `splitstream claim --cycle ' + plan.cycleId + '` again, ' +
@@ -344,7 +346,7 @@ export function registerClaimCommand(program: Command): void {
     .option('--ref <ref>', 'git ref to read manifests from', 'main')
     .option('--contributor <address|handle>', 'who is claiming; defaults to the signing wallet')
     .option('--wallet <kind>', 'signing method: local or hardware')
-    .option('-y, --yes', 'skip the confirmation prompt')
+    .option('-y, --yes', 'skip confirmations and withdraw after claiming unless --no-withdraw is set')
     .option('--force', 'proceed even if the manifest root does not match the recomputed tree')
     .option('--no-withdraw', 'stop after credit_claim; do not offer withdraw')
     .option('--rpc-url <url>', 'override SPLITSTREAM_RPC_URL')

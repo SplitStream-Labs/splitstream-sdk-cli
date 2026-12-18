@@ -227,9 +227,13 @@ splitstream claim --cycle 3 --repo owner/name --wallet hardware
 | `--manifest`, `--repo`, `--ref` | Where to read the manifest from |
 | `--contributor <address\|handle>` | Who is claiming; defaults to the signing wallet |
 | `--wallet local\|hardware` | Signing method (defaults to a prompt) |
-| `-y, --yes` | Skip the confirmation prompt |
+| `-y, --yes` | Skip both confirmations and withdraw after claiming |
 | `--force` | Proceed even when the recomputed root disagrees with the manifest |
 | `--no-withdraw` | Stop after `credit_claim` |
+
+`--yes` submits both `credit_claim` and `withdraw` without prompting. Use
+`--no-withdraw` with it to stop after the credit. Without `--yes`, declining the
+withdrawal confirmation leaves the credited balance in the vault.
 
 ### For everyone
 
