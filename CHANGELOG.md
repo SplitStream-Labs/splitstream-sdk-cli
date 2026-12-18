@@ -4,6 +4,24 @@ All notable changes to `@splitstream/sdk` and `splitstream-cli` are recorded her
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`splitstream claim --json`** prints one machine-readable result (plan,
+  transaction hashes, status and error code) on stdout. It is non-interactive and
+  requires `--yes`.
+
+### Fixed
+
+- **`report` writes atomically** and creates missing parent directories, so an
+  interrupted write cannot leave a truncated report and `--out reports/cycle-3.md`
+  no longer fails with a raw `ENOENT`.
+- **`report` recomputes the Merkle root from the manifest rows** and flags a
+  manifest whose entries were edited while `merkleRoot` was left unchanged.
+- **`report` skips per-contributor `hasClaimed` reads** when the cycle has no
+  posted root, so the "no root posted" warning is not buried under RPC errors.
+
 ## [0.2.0] - 2026-11-28
 
 This release rebases both packages on the currently deployed `splitstream-core`
