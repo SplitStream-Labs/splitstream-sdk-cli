@@ -44,16 +44,18 @@ export interface LoadedManifest {
  */
 export function discoverManifestCycleIds(cwd: string = process.cwd()): number[] {
   const directory = join(cwd, MANIFEST_DIRECTORY);
-  if (!isDirectory(directory)) return [];
   try {
-    return readdirSync(directory)
-      .map((name) => /^cycle-(\d+)\.json$/.exec(name)?.[1] ?? /^(\d+)\.json$/.exec(name)?.[1])
+    const ids = readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => /^cycle-(\d+)\.json$/.exec(entry.name)?.[1] ?? /^(\d+)\.json$/.exec(entry.name)?.[1])
       .filter((value): value is string => value !== undefined)
       .map((value) => Number.parseInt(value, 10))
-      .filter((value) => Number.isInteger(value))
-      .sort((a, b) => a - b);
-  } catch {
-    return [];
+      .filter((value) => Number.isInteger(value));
+    return [...new Set(ids)].sort((a, b) => a - b);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    throw error;
   }
 }
 
