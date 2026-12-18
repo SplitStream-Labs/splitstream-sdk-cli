@@ -225,6 +225,28 @@ splitstream claim --cycle 3 --repo owner/name --wallet hardware
 | `--force` | Proceed even when the recomputed root disagrees with the manifest |
 | `--no-withdraw` | Stop after `credit_claim` |
 
+If withdraw is declined or skipped, the balance stays credited. Use the standalone
+command below later; claiming the same cycle again is rejected as already claimed.
+
+#### `splitstream withdraw`
+
+Withdraw the signing account's entire credited vault balance in one signed
+transaction. No cycle or manifest is needed, including for previously claimed cycles.
+Balances and token decimals are read from the chain before confirmation; a zero
+balance exits without signing or submitting anything.
+
+```bash
+splitstream withdraw --wallet hardware
+splitstream withdraw --contributor GABC...XYZ --wallet local -y
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--contributor <address>` | Stellar account address, defaulting to the selected wallet; handles need a manifest and are not accepted here |
+| `--wallet local\|hardware` | Existing signing methods; mainnet requires hardware and the signer must match the contributor |
+| `-y, --yes` | Skip confirmation and wallet prompts; defaults to local unless `--wallet hardware` is passed |
+| `--rpc-url`, `--network-passphrase`, `--vault`, `--token` | Override the corresponding chain configuration values |
+
 ### For everyone
 
 #### `splitstream status`
