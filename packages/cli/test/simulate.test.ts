@@ -2,7 +2,12 @@ import { writeFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { buildSimulation, readAddressMap, serializeSimulation } from '../src/commands/simulate.js';
+import {
+  buildSimulation,
+  readAddressMap,
+  requestedRepos,
+  serializeSimulation,
+} from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
 import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
 
@@ -172,5 +177,15 @@ describe('readAddressMap', () => {
 
     writeFileSync(`${path}.bad.json`, JSON.stringify({ ada: 12 }), 'utf8');
     expect(() => readAddressMap(`${path}.bad.json`)).toThrow(/non-string address/);
+  });
+});
+
+describe('requestedRepos', () => {
+  it('normalizes and deduplicates repeated --repo flags in first-seen order', () => {
+    expect(
+      requestedRepos({
+        repo: ['Org/A', 'org/b', 'org/a', 'https://github.com/Org/B.git'],
+      }),
+    ).toEqual(['org/a', 'org/b']);
   });
 });

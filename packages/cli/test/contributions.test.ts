@@ -4,6 +4,9 @@ import {
   countIssuesByContributor,
   estimateAllocations,
   extractClosingIssueRefs,
+  fetchMergedPullRequests,
+  normalizeRepoSlugs,
+  type FetchLike,
   type MergedPullRequest,
 } from '../src/contributions.js';
 import { ADDRESS_A } from './fixtures.js';
@@ -111,5 +114,58 @@ describe('estimateAllocations', () => {
     expect(allocations).toEqual([]);
     expect(totalIssuesClosed).toBe(0);
     expect(dustRemainder).toBe(500n);
+  });
+});
+
+describe('normalizeRepoSlugs', () => {
+  it('normalizes and deduplicates repo slugs while preserving first-seen order', () => {
+    expect(
+      normalizeRepoSlugs([
+        'Org/B',
+        'org/a',
+        'org/b',
+        'https://github.com/ORG/A.git',
+        '  org/c  ',
+      ]),
+    ).toEqual(['org/b', 'org/a', 'org/c']);
+  });
+});
+
+describe('fetchMergedPullRequests', () => {
+  it('fetches duplicate --repo values only once in first-seen order', async () => {
+    const fetchedUrls: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      fetchedUrls.push(url);
+      const repoMatch = /\/repos\/([^/]+\/[^/]+)\/pulls/.exec(url);
+      const repo = repoMatch?.[1] ?? 'unknown/repo';
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            number: 1,
+            title: `PR in ${repo}`,
+            user: { login: 'ada' },
+            merged_at: '2026-08-01T00:00:00Z',
+            body: 'Closes #1',
+            html_url: `https://github.com/${repo}/pull/1`,
+          },
+        ],
+      };
+    };
+
+    const prs = await fetchMergedPullRequests({
+      repos: ['Org/A', 'org/b', 'org/a', 'https://github.com/ORG/B.git'],
+      fetchImpl,
+    });
+
+    expect(fetchedUrls).toHaveLength(2);
+    expect(fetchedUrls[0]).toContain('/repos/org/a/pulls');
+    expect(fetchedUrls[1]).toContain('/repos/org/b/pulls');
+    expect(prs.map((pr) => pr.repo)).toEqual(['org/a', 'org/b']);
+
+    const contributors = countIssuesByContributor(prs);
+    expect(contributors).toHaveLength(1);
+    expect(contributors[0]?.issuesClosed).toBe(2);
   });
 });
