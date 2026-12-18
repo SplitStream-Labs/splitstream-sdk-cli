@@ -124,6 +124,7 @@ export async function collectStatus(
   flags: StatusFlags,
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
+  githubToken?: string,
 ): Promise<StatusResult> {
   const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
     await Promise.all([
@@ -179,6 +180,7 @@ export async function collectStatus(
       ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
       ...(flags.repo ? { repo: flags.repo } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(githubToken ? { githubToken } : {}),
     });
     manifest = {
       source: loaded.source,
@@ -427,7 +429,7 @@ export function registerStatusCommand(program: Command): void {
         rpcUrl: chain.rpcUrl,
         vaultContractId: chain.vaultContractId,
         tokenContractId: chain.tokenContractId,
-      });
+      }, process.cwd(), config.githubToken);
 
       if (options.json) {
         process.stdout.write(`${serializeStatus(result)}\n`);

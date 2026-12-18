@@ -182,12 +182,14 @@ export async function readLedgerPublicKey(
  *
  * @param expectedAddress - address the transaction is sourced from
  * @param derivationPath - Ledger path, defaults to `44'/148'/0'`
+ * @param connectLedger - optional connector override for transport adapters
  */
 export async function createHardwareSigner(
   expectedAddress: string,
   derivationPath: string = DEFAULT_LEDGER_PATH,
+  connectLedger: typeof openLedgerApp = openLedgerApp,
 ): Promise<Signer> {
-  const { app, transport } = await openLedgerApp();
+  const { app, transport } = await connectLedger();
 
   let publicKey: string;
   try {
@@ -220,6 +222,12 @@ export async function createHardwareSigner(
         const signature = signatureFromLedgerResult(
           await app.signTransaction(derivationPath, transaction.signatureBase()),
         );
+        // Stellar signs the hash of signatureBase, matching Transaction.sign().
+        if (!Keypair.fromPublicKey(publicKey).verify(transaction.hash(), signature)) {
+          throw new SplitStreamError(
+            'the Ledger signature does not match the expected public key and transaction',
+          );
+        }
         transaction.addDecoratedSignature(
           new xdr.DecoratedSignature({
             hint: StrKey.decodeEd25519PublicKey(publicKey).slice(-4),

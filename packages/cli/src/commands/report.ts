@@ -73,6 +73,7 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
     ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
     ...(flags.repo ? { repo: flags.repo } : {}),
     ...(flags.ref ? { gitRef: flags.ref } : {}),
+    ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
   const client = new SplitStreamClient(chain);
