@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,11 +6,12 @@ import {
   assertManifestMatchesCycle,
   buildSimulation,
   readAddressMap,
+  resolveSince,
   runSimulate,
   serializeSimulation,
 } from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
-import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
+import { ADDRESS_A, ADDRESS_B, manifestDirectory, writeManifestFile } from './fixtures.js';
 
 const REPO = 'splitstream/splitstream-actions';
 
@@ -195,6 +196,136 @@ describe('runSimulate with --cycle and --manifest', () => {
       /--cycle 5 does not match the manifest at .*cycle-3\.json, which is for cycle 3/,
     );
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveSince across repos', () => {
+  const FIRST = 'acme/widgets';
+  const SECOND = 'acme/manifests';
+
+  /** A cycle manifest's JSON text, stamped with its own `generatedAt`. */
+  function manifestJson(cycleId: number, generatedAt: string): string {
+    const raw = JSON.parse(readFileSync(writeManifestFile({ cycleId }), 'utf8')) as Record<string, unknown>;
+    return JSON.stringify({ ...raw, generatedAt });
+  }
+
+  /**
+   * Serves `manifests/cycle-<id>.json` from raw.githubusercontent.com for the
+   * given `repo -> json` table, and 404s everything else.
+   */
+  function stubGitHub(files: Record<string, string>): string[] {
+    const requested: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      requested.push(url);
+      const match = /raw\.githubusercontent\.com\/([^/]+\/[^/]+)\//.exec(url);
+      const body = match?.[1] === undefined ? undefined : files[match[1]];
+      return body === undefined
+        ? { ok: false, status: 404, text: async () => '', json: async () => null }
+        : { ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body) };
+    });
+    return requested;
+  }
+
+  let stderr: string[];
+
+  beforeEach(() => {
+    stderr = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('finds the previous manifest in a later repo when the first has none', async () => {
+    const requested = stubGitHub({ [SECOND]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+
+    const since = await resolveSince({}, 5, [FIRST, SECOND]);
+
+    expect(since).toBe('2026-10-01T00:00:00.000Z');
+    expect(requested).toEqual([
+      `https://raw.githubusercontent.com/${FIRST}/main/manifests/cycle-4.json`,
+      `https://raw.githubusercontent.com/${SECOND}/main/manifests/cycle-4.json`,
+    ]);
+  });
+
+  it('stops at the first repo that has the manifest, in --repo order', async () => {
+    const requested = stubGitHub({
+      [FIRST]: manifestJson(4, '2026-10-01T00:00:00.000Z'),
+      [SECOND]: manifestJson(4, '2026-11-01T00:00:00.000Z'),
+    });
+
+    expect(await resolveSince({}, 5, [FIRST, SECOND])).toBe('2026-10-01T00:00:00.000Z');
+    expect(requested).toHaveLength(1);
+
+    expect(await resolveSince({}, 5, [SECOND, FIRST])).toBe('2026-11-01T00:00:00.000Z');
+  });
+
+  it('reads the ref passed with --ref from every repo', async () => {
+    const requested = stubGitHub({ [SECOND]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+
+    await resolveSince({ ref: 'release' }, 5, [FIRST, SECOND]);
+
+    expect(requested.every((url) => url.includes('/release/manifests/'))).toBe(true);
+  });
+
+  it('searches local checkouts too', async () => {
+    stubGitHub({});
+    const checkout = manifestDirectory([4]);
+
+    expect(await resolveSince({}, 5, [FIRST, checkout])).toBe('2026-09-01T00:00:00.000Z');
+  });
+
+  it('drops the window with a note when no repo has the previous manifest', async () => {
+    const requested = stubGitHub({});
+
+    expect(await resolveSince({}, 5, [FIRST, SECOND])).toBeUndefined();
+    expect(requested).toHaveLength(2);
+    expect(stderr.join('')).toMatch(
+      /No cycle 4 manifest found in acme\/widgets, acme\/manifests; considering every merged PR/,
+    );
+  });
+
+  it('fails on a malformed manifest instead of falling through to the next repo', async () => {
+    const requested = stubGitHub({
+      [FIRST]: '{"cycleId": 4, "entries": "not-an-array"}',
+      [SECOND]: manifestJson(4, '2026-11-01T00:00:00.000Z'),
+    });
+
+    await expect(resolveSince({}, 5, [FIRST, SECOND])).rejects.toThrow(
+      /cycle 4 manifest in acme\/widgets could not be read.*entries must be an array.*--since/,
+    );
+    expect(requested).toHaveLength(1);
+  });
+
+  it('never reads a manifest when --since is given or there is no previous cycle', async () => {
+    const requested = stubGitHub({ [FIRST]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+
+    expect(await resolveSince({ since: '2026-01-01T00:00:00Z' }, 5, [FIRST])).toBe(
+      '2026-01-01T00:00:00Z',
+    );
+    expect(await resolveSince({}, 0, [FIRST])).toBeUndefined();
+    expect(await resolveSince({}, null, [FIRST])).toBeUndefined();
+    expect(requested).toEqual([]);
+  });
+
+  it('applies the window from a later repo in a full simulation', async () => {
+    stubGitHub({ [SECOND]: manifestJson(4, '2026-10-01T00:00:00.000Z') });
+    // The PR list endpoint is api.github.com; answer it with an empty page.
+    const rawFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.startsWith('https://api.github.com/')
+        ? { ok: true, status: 200, text: async () => '[]', json: async () => [] }
+        : rawFetch(url),
+    );
+
+    const result = await runSimulate({ cycle: '5', pool: '100', repo: [FIRST, SECOND] });
+
+    expect(result.since).toBe('2026-10-01T00:00:00.000Z');
   });
 });
 

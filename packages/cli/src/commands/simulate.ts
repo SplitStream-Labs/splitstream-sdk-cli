@@ -20,7 +20,7 @@ import {
   type EstimatedAllocation,
   type MergedPullRequest,
 } from '../contributions.js';
-import { loadManifest } from '../manifest.js';
+import { ManifestNotFoundError, loadManifest, type LoadedManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
 /**
@@ -164,10 +164,12 @@ function requestedRepos(flags: SimulateFlags): string[] {
  *
  * An explicit `--since` wins. Otherwise, for cycle *N* the boundary is the
  * `generatedAt` of cycle *N-1*'s manifest - the same source of truth
- * splitstream-actions uses. When that manifest cannot be read, no window is
- * applied and every merged PR is considered.
+ * splitstream-actions uses. Every `--repo` is searched for that manifest, in
+ * order. When none has it, no window is applied, every merged PR is
+ * considered, and a note says so; a manifest that exists but is malformed is
+ * an error.
  */
-async function resolveSince(
+export async function resolveSince(
   flags: SimulateFlags,
   cycleId: number | null,
   repos: readonly string[],
@@ -179,16 +181,58 @@ async function resolveSince(
     return flags.since;
   }
   if (cycleId === null || cycleId <= 0) return undefined;
-  try {
-    const previous = await loadManifest({
-      cycleId: cycleId - 1,
-      ...(repos[0] ? { repo: repos[0] } : {}),
-      ...(flags.ref ? { gitRef: flags.ref } : {}),
-    });
-    return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
-  } catch {
+
+  const previousCycleId = cycleId - 1;
+  const previous = await loadPreviousManifest(previousCycleId, repos, flags.ref);
+  if (previous === null) {
+    process.stderr.write(
+      note(
+        `No cycle ${previousCycleId} manifest found in ${repos.join(', ')}; considering every merged PR. ` +
+          'Pass --since <iso> to set the cycle window explicitly.\n',
+      ),
+    );
     return undefined;
   }
+  if (previous.manifest.generatedAt === '') {
+    process.stderr.write(
+      note(
+        `The cycle ${previousCycleId} manifest at ${previous.source} has no generatedAt; considering ` +
+          'every merged PR. Pass --since <iso> to set the cycle window explicitly.\n',
+      ),
+    );
+    return undefined;
+  }
+  return previous.manifest.generatedAt;
+}
+
+/**
+ * Looks for a cycle's manifest in each repo, in the order they were passed.
+ *
+ * In a multi-repo simulation the manifests usually live in just one of them, so
+ * a repo without the file is skipped. A file that exists but does not parse is
+ * not skipped: falling through would quietly pick a window from somewhere else
+ * (or none at all), so it stops the run the same way a bad `--manifest` does.
+ *
+ * @returns the first manifest found, or null when no repo has one
+ */
+async function loadPreviousManifest(
+  cycleId: number,
+  repos: readonly string[],
+  gitRef: string | undefined,
+): Promise<LoadedManifest | null> {
+  for (const repo of repos) {
+    try {
+      return await loadManifest({ cycleId, repo, ...(gitRef ? { gitRef } : {}) });
+    } catch (error) {
+      if (error instanceof ManifestNotFoundError) continue;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `the cycle ${cycleId} manifest in ${repo} could not be read, so the cycle window cannot be ` +
+          `resolved: ${reason}. Fix the manifest or pass --since <iso>.`,
+      );
+    }
+  }
+  return null;
 }
 
 /**
