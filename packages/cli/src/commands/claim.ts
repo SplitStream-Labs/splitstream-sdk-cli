@@ -269,7 +269,8 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   if (alreadyClaimed) {
     throw new Error(
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+        `Run \`splitstream withdraw --contributor ${plan.contributor}\` to withdraw a credited balance, ` +
+        'or use `splitstream status --contributor <address>` to see the balance and vesting schedule.',
     );
   }
 
@@ -302,7 +303,8 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   // Step two is a separate transaction with its own signature. Contributors
   // usually want both, so offer it immediately - but never merge the steps.
   if (flags.withdraw === false) {
-    process.stdout.write(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n'));
+    process.stdout.write(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n' +
+      `Run \`splitstream withdraw --contributor ${plan.contributor}\` to move it out later.\n`));
     return;
   }
 
@@ -312,8 +314,8 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   );
   if (!wantsWithdraw) {
     process.stdout.write(
-      note('\nFine - the balance is credited. Run `splitstream claim --cycle ' + plan.cycleId + '` again, ' +
-        'or call withdraw later, to move it out.\n'),
+      note(`\nThe balance is credited. Run \`splitstream withdraw --contributor ${plan.contributor}\` ` +
+        'to move it out later.\n'),
     );
     return;
   }

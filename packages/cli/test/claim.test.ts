@@ -144,6 +144,8 @@ describe('runClaim', () => {
     expect(printed).toContain('credit_claim');
     expect(printed).toContain(HASH);
     expect(printed).toContain(`https://stellar.expert/explorer/testnet/tx/${HASH}`);
+    expect(printed).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
+    expect(printed).not.toContain('Run `splitstream claim --cycle');
   });
 
   it('runs withdraw as a second, separately signed transaction when asked', async () => {
@@ -170,6 +172,7 @@ describe('runClaim', () => {
 
     expect(built).toEqual(['credit_claim']);
     expect(output()).toContain('Skipping withdraw');
+    expect(output()).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
   });
 
   it('refuses to submit a proof whose recomputed root disagrees with the manifest', async () => {
@@ -238,7 +241,7 @@ describe('runClaim', () => {
 
     await expect(
       runClaim(baseFlags(manifest), { client, confirm: async () => true }),
-    ).rejects.toThrow(/already claimed cycle 7/);
+    ).rejects.toThrow(`splitstream withdraw --contributor ${ADDRESS_A}`);
     expect(built).toEqual([]);
   });
 

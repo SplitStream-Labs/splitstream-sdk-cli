@@ -11,16 +11,27 @@ permissions:
 
 jobs:
   ci:
-    name: ci
+    name: ci (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 24]
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 24
-          cache: npm
+          node-version: ${{ matrix.node }}
+
+      - name: Cache npm downloads per Node version
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-node-${{ matrix.node }}-npm-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-${{ matrix.node }}-npm-
 
       - name: Install dependencies
         run: npm ci
@@ -30,3 +41,9 @@ jobs:
 
       - name: Test (both workspaces)
         run: npm test
+
+      - name: Build (both workspaces)
+        run: npm run build
+
+      - name: Check packed packages from fresh builds
+        run: npm run check:packages

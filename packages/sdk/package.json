@@ -33,6 +33,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "prepack": "npm run clean && npm run typecheck && npm test && npm run build",
     "clean": "rm -rf dist"
   },
   "dependencies": {

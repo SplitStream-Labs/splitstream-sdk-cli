@@ -14,6 +14,7 @@
     "build": "npm run build -w @splitstream/sdk && npm run build -w splitstream-cli",
     "typecheck": "npm run build -w @splitstream/sdk && npm run typecheck -w @splitstream/sdk && npm run typecheck -w splitstream-cli",
     "test": "npm run test -w @splitstream/sdk && npm run test -w splitstream-cli",
+    "check:packages": "node scripts/check-packages.mjs",
     "clean": "npm run clean --workspaces --if-present"
   },
   "devDependencies": {

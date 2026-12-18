@@ -9,6 +9,7 @@ import { registerClaimCommand } from './commands/claim.js';
 import { registerReportCommand } from './commands/report.js';
 import { registerSimulateCommand } from './commands/simulate.js';
 import { registerStatusCommand } from './commands/status.js';
+import { registerWithdrawCommand } from './commands/withdraw.js';
 import { printError } from './output.js';
 
 /**
@@ -46,6 +47,7 @@ export function buildProgram(): Command {
   registerSimulateCommand(program);
   registerStatusCommand(program);
   registerClaimCommand(program);
+  registerWithdrawCommand(program);
   registerReportCommand(program);
 
   program.addHelpText(
@@ -56,6 +58,7 @@ export function buildProgram(): Command {
       '  splitstream simulate --cycle 3 --pool 100000 --map handles.json',
       '  splitstream status --contributor GABC...XYZ',
       '  splitstream claim --cycle 3 --manifest manifests/cycle-3.json',
+      '  splitstream withdraw --wallet hardware',
       '  splitstream report --cycle 3 --manifest manifests/cycle-3.json',
       '',
       'Configuration comes from flags, then SPLITSTREAM_* environment variables,',
