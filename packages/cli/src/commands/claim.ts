@@ -273,7 +273,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     );
   }
 
-  const walletKind = requestedWallet ?? (await promptWalletKind('local'));
+  const walletKind = requestedWallet ?? (await promptWalletKind(chain.networkPassphrase));
 
   const proceed =
     flags.yes === true ||
@@ -291,7 +291,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     expectedAddress: plan.contributor,
     ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
-    select: () => promptWalletKind('local'),
+    select: () => promptWalletKind(chain.networkPassphrase),
   });
 
   const claimTx = await client.buildClaimTx(plan.contributor, plan.cycleId, plan.amount, plan.proof);
@@ -323,7 +323,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     expectedAddress: plan.contributor,
     ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
-    select: () => promptWalletKind('local'),
+    select: () => promptWalletKind(chain.networkPassphrase),
   });
 
   const withdrawTx = await client.buildWithdrawTx(plan.contributor);
