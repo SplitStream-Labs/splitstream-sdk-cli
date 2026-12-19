@@ -78,6 +78,31 @@ describe('loadConfig precedence', () => {
     vi.stubEnv('SPLITSTREAM_CONFIG', path);
     expect(loadConfig().rpcUrl).toBe('https://from-env-file.example');
   });
+
+  it('rejects an explicit configPath that does not exist', () => {
+    clearChainEnv();
+    const path = join(mkdtempSync(join(tmpdir(), 'splitstream-config-')), 'missing.json');
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+    expect(() => loadConfig({ configPath: path })).toThrow(/does not exist/);
+    expect(() => loadConfig({ configPath: path })).toThrow(path);
+  });
+
+  it('rejects SPLITSTREAM_CONFIG pointing at a file that does not exist', () => {
+    clearChainEnv();
+    const path = join(mkdtempSync(join(tmpdir(), 'splitstream-config-')), 'missing.json');
+    vi.stubEnv('SPLITSTREAM_CONFIG', path);
+    expect(() => loadConfig()).toThrow(ConfigError);
+    expect(() => loadConfig()).toThrow(/does not exist/);
+    expect(() => loadConfig()).toThrow(path);
+    expect(() => loadConfig()).toThrow(/SPLITSTREAM_CONFIG/);
+  });
+
+  it('stays silent when no default config file exists', () => {
+    clearChainEnv();
+    const config = loadConfig();
+    expect(config.configPath).toBeUndefined();
+    expect(config.rpcUrl).toBeUndefined();
+  });
 });
 
 describe('signing keys are never read from a file', () => {
