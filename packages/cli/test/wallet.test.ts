@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createHardwareSigner,
   createLocalSigner,
+  optionalImport,
   readLedgerPublicKey,
   resolveSigner,
 } from '../src/wallet.js';
@@ -120,6 +121,28 @@ describe('hardware wallet path', () => {
   it('explains how to install the optional Ledger packages', async () => {
     await expect(readLedgerPublicKey()).rejects.toThrow(/optional Ledger packages/);
     await expect(createHardwareSigner(ADDRESS_A)).rejects.toThrow(/hw-app-str/);
+  });
+
+  describe('optionalImport', () => {
+    it('returns null only for module-not-found errors', async () => {
+      await expect(
+        optionalImport('missing-package', async () => {
+          const error = Object.assign(new Error('Cannot find module'), {
+            code: 'ERR_MODULE_NOT_FOUND',
+          });
+          throw error;
+        }),
+      ).resolves.toBeNull();
+
+      await expect(
+        optionalImport('broken-package', async () => {
+          const error = Object.assign(new Error('native HID ABI mismatch'), {
+            code: 'ERR_DLOPEN_FAILED',
+          });
+          throw error;
+        }),
+      ).rejects.toThrow(/native HID ABI mismatch/);
+    });
   });
 
   it('tells the user a Ledger is the supported mainnet path', async () => {

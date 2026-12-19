@@ -98,11 +98,20 @@ interface LedgerApp {
  * needs a native USB build that most contributors never want. A missing module
  * is reported as an actionable error instead of a stack trace.
  */
-async function optionalImport(specifier: string): Promise<Record<string, unknown> | null> {
+export async function optionalImport(
+  specifier: string,
+  importer: (specifier: string) => Promise<Record<string, unknown>> = async (value) =>
+    (await import(value)) as Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
   try {
-    return (await import(specifier)) as Record<string, unknown>;
-  } catch {
-    return null;
+    return await importer(specifier);
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined;
+    if (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') return null;
+    throw error;
   }
 }
 
