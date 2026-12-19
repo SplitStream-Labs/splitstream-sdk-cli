@@ -160,7 +160,7 @@ The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMer
 
 ## Command reference
 
-Every command supports `-v, --verbose`, which prints stack traces and raw RPC detail on failure. Commands that talk to the chain also accept `--rpc-url`, `--network-passphrase`, `--vault` and `--token` to override the environment.
+Every command supports `--config <path>`, which loads configuration from that JSON file instead of `SPLITSTREAM_CONFIG` or the default config paths, and `-v, --verbose`, which prints stack traces and raw RPC detail on failure. Commands that talk to the chain also accept `--rpc-url`, `--network-passphrase`, `--vault` and `--token` to override the environment.
 
 ### For maintainers
 
@@ -264,7 +264,7 @@ Precedence is **flags → environment → config file**. Contract ids are valida
 
 ### Config file
 
-A JSON object, read from `SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then `~/.config/splitstream/config.json`:
+A JSON object, read from `--config <path>` when given, otherwise from `SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then `~/.config/splitstream/config.json`:
 
 ```json
 {

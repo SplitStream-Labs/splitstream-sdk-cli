@@ -21,6 +21,7 @@ export interface ReportFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  configPath?: string;
 }
 
 /** Runs `fn` over `items` with a bounded number of in-flight promises. */
@@ -60,6 +61,7 @@ function parseCycleId(value: string | undefined): number {
 export async function runReport(flags: ReportFlags): Promise<{ path: string | null; content: string }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
@@ -167,8 +169,13 @@ export function registerReportCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: ReportFlags) => {
-      const result = await runReport(options);
+    .action(async (options: ReportFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runReport({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (result.path === null) {
         process.stdout.write(result.content);
         return;
