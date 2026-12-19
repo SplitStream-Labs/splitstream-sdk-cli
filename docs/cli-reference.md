@@ -109,6 +109,7 @@ transactions.
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
+| `--dry-run` | off | Run preflight checks and print the plan without building, signing or submitting transactions |
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
@@ -120,10 +121,15 @@ transactions.
 `--wallet` accepts only `local` or `hardware`. Without it you are prompted.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
 the local testnet key if one is configured, otherwise the connected Ledger
-device, matched against the manifest before anything is signed.
+device, matched against the manifest before anything is signed. With
+`--dry-run`, no wallet is accessed: identify the claimant with `--contributor`
+or `SPLITSTREAM_DEV_SECRET_KEY`. The command still reads chain state and runs
+the normal preflight checks, then prints the plan (including proof length,
+manifest and on-chain roots, and challenge-window state) and exits before
+building or signing a transaction.
 
-`claim` has no `--json` flag: it is an interactive signing flow, and its output
-is the transaction hashes it submitted.
+`claim` has no `--json` flag. Its normal mode is an interactive signing flow;
+`--dry-run` prints a preflight plan instead.
 
 ## `splitstream report`
 
@@ -177,6 +183,7 @@ splitstream status --contributor GABC...XYZ
 splitstream status --cycles 10 --json
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 splitstream report --cycle 3 --manifest manifests/cycle-3.json
 splitstream report --cycle 3 --stdout > report.md
 splitstream verify --manifest manifests/cycle-3.json
