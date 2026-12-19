@@ -81,15 +81,55 @@ describe('loadConfig precedence', () => {
 });
 
 describe('signing keys are never read from a file', () => {
-  it.each(['devSecretKey', 'secretKey', 'stellarSecret'])(
-    'rejects a config file containing %s',
-    (key) => {
-      clearChainEnv();
-      const path = configFile({ [key]: SECRET_A });
-      expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
-      expect(() => loadConfig({ configPath: path })).toThrow(/never reads a signing key/);
-    },
-  );
+  it.each([
+    'devSecretKey',
+    'secretKey',
+    'stellarSecret',
+    'SecretKey',
+    'DEV_SECRET_KEY',
+    'dev-secret-key',
+    'STELLAR-SECRET',
+    'SEED',
+  ])('rejects a config file containing %s', (key) => {
+    clearChainEnv();
+    const path = configFile({ [key]: SECRET_A });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+    expect(() => loadConfig({ configPath: path })).toThrow(`contains "${key}"`);
+    expect(() => loadConfig({ configPath: path })).toThrow(/never reads a signing key/);
+  });
+
+  it('rejects forbidden keys nested inside objects and reports the dotted path', () => {
+    clearChainEnv();
+    const path = configFile({
+      wallet: {
+        seed: SECRET_A,
+      },
+    });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+    expect(() => loadConfig({ configPath: path })).toThrow('contains "wallet.seed"');
+  });
+
+  it('rejects deeply nested case/separator variants and reports the dotted path', () => {
+    clearChainEnv();
+    const path = configFile({
+      profiles: {
+        testnet: {
+          'DEV-SECRET-KEY': SECRET_A,
+        },
+      },
+    });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+    expect(() => loadConfig({ configPath: path })).toThrow('contains "profiles.testnet.DEV-SECRET-KEY"');
+  });
+
+  it('rejects forbidden keys inside arrays of objects', () => {
+    clearChainEnv();
+    const path = configFile({
+      wallets: [{ Secret_Key: SECRET_A }],
+    });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+    expect(() => loadConfig({ configPath: path })).toThrow('contains "wallets[0].Secret_Key"');
+  });
 
   it('reads the local testnet key from the environment only', () => {
     clearChainEnv();
