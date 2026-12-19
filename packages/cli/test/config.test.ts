@@ -11,6 +11,7 @@ import {
   explorerTxUrl,
   isMainnet,
   loadConfig,
+  loadDevSecretKey,
   networkLabel,
   requireChainConfig,
 } from '../src/config.js';
@@ -91,10 +92,16 @@ describe('signing keys are never read from a file', () => {
     },
   );
 
-  it('reads the local testnet key from the environment only', () => {
+  it('does not read the local testnet key while loading ordinary config', () => {
     clearChainEnv();
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
-    expect(loadConfig().devSecretKey).toBe(SECRET_A);
+    expect(loadConfig()).not.toHaveProperty('devSecretKey');
+  });
+
+  it('reads the local testnet key lazily from the environment only', () => {
+    clearChainEnv();
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    expect(loadDevSecretKey()).toBe(SECRET_A);
   });
 });
 

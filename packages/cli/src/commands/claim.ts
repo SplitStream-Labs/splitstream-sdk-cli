@@ -12,6 +12,7 @@ import chalk from 'chalk';
 import {
   explorerTxUrl,
   loadConfig,
+  loadDevSecretKey,
   networkLabel,
   requireChainConfig,
   type ChainConfig,
@@ -156,6 +157,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     ...(flags.token ? { tokenContractId: flags.token } : {}),
   });
   const chain = requireChainConfig(config);
+  const devSecretKey = loadDevSecretKey();
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
 
@@ -168,7 +170,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
 
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     ...(requestedWallet ? { walletKind: requestedWallet } : {}),
     networkPassphrase: chain.networkPassphrase,
   });
@@ -289,7 +291,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const claimSigner = await resolveSigner({
     kind: walletKind,
     expectedAddress: plan.contributor,
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     select: () => promptWalletKind('local'),
   });
@@ -321,7 +323,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const withdrawSigner = await resolveSigner({
     kind: walletKind,
     expectedAddress: plan.contributor,
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     select: () => promptWalletKind('local'),
   });
