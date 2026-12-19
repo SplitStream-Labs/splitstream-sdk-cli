@@ -38,7 +38,28 @@ describe('createLocalSigner', () => {
   });
 
   it('refuses to sign on mainnet, whatever the caller asks', () => {
-    expect(() => createLocalSigner(SECRET_A, Networks.PUBLIC)).toThrow(/refusing to sign a mainnet/);
+    expect(() => createLocalSigner(SECRET_A, Networks.PUBLIC)).toThrow(
+      /refusing to sign for a non-test network/,
+    );
+  });
+
+  it('refuses to sign on custom or unrecognized network passphrases', () => {
+    expect(() => createLocalSigner(SECRET_A, 'Custom Production Network ; 2026')).toThrow(
+      /refusing to sign for a non-test network/,
+    );
+  });
+
+  it('allows known test and local development networks', async () => {
+    for (const network of [
+      Networks.TESTNET,
+      Networks.FUTURENET,
+      Networks.SANDBOX,
+      Networks.STANDALONE,
+    ]) {
+      const signer = createLocalSigner(SECRET_A, network);
+      expect(signer.kind).toBe('local');
+      await expect(signer.getPublicKey()).resolves.toBe(ADDRESS_A);
+    }
   });
 
   it('refuses a value that is not a secret seed', () => {
