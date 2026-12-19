@@ -50,6 +50,7 @@ export interface SimulateFlags {
   maxPrs?: string;
   json?: boolean;
   verbose?: boolean;
+  configPath?: string;
 }
 
 /** The full result of a dry run, independent of any I/O. */
@@ -192,7 +193,10 @@ async function resolveSince(
 }
 
 export async function runSimulate(flags: SimulateFlags): Promise<SimulationResult> {
-  const config = loadConfig({ verbose: flags.verbose === true });
+  const config = loadConfig({
+    verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
+  });
   const repos = requestedRepos(flags);
 
   let cycleId: number | null = null;
@@ -353,8 +357,13 @@ export function registerSimulateCommand(program: Command): void {
     .option('--map <path>', 'JSON map of github handle -> Stellar address')
     .option('--max-prs <n>', 'maximum number of merged pull requests to consider', '300')
     .option('--json', 'print the result as JSON instead of a table')
-    .action(async (options: SimulateFlags) => {
-      const result = await runSimulate(options);
+    .action(async (options: SimulateFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runSimulate({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (options.json) {
         process.stdout.write(`${serializeSimulation(result)}\n`);
         return;

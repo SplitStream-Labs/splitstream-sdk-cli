@@ -411,9 +411,11 @@ export function registerStatusCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: StatusFlags & Record<string, string | undefined>) => {
+    .action(async (options: StatusFlags & Record<string, string | undefined>, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
       const config = loadConfig({
-        verbose: options.verbose === true,
+        verbose: globals.verbose === true,
+        ...(globals.config ? { configPath: globals.config } : {}),
         ...(options['rpc-url'] ? { rpcUrl: options['rpc-url'] } : {}),
         ...(options['network-passphrase'] ? { networkPassphrase: options['network-passphrase'] } : {}),
         ...(options.vault ? { vaultContractId: options.vault } : {}),
