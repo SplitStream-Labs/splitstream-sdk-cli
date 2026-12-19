@@ -73,6 +73,7 @@ export interface SubmittedTransaction {
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
+const MAX_TIMER_MS = 2_147_483_647;
 const SUBMIT_RETRY_ATTEMPTS = 3;
 
 function delay(ms: number): Promise<void> {
@@ -112,6 +113,21 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
+function requirePollMs(value: unknown, name: string, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > MAX_TIMER_MS
+  ) {
+    throw new SplitStreamError(
+      `${name} must be a finite positive number of milliseconds no greater than ${MAX_TIMER_MS}, received ${String(value)}`,
+    );
+  }
+  return value;
+}
+
 /**
  * Typed client for the deployed splitstream-core vault.
  *
@@ -140,12 +156,12 @@ export class SplitStreamClient {
     this.networkPassphrase = requireNonEmpty(options.networkPassphrase, 'networkPassphrase');
     this.vaultContractId = requireContractId(options.vaultContractId, 'vaultContractId');
     this.tokenContractId = requireContractId(options.tokenContractId, 'tokenContractId');
+    this.pollIntervalMs = requirePollMs(options.pollIntervalMs, 'pollIntervalMs', DEFAULT_POLL_INTERVAL_MS);
+    this.pollTimeoutMs = requirePollMs(options.pollTimeoutMs, 'pollTimeoutMs', DEFAULT_POLL_TIMEOUT_MS);
 
     this.server = options.server ?? new rpc.Server(this.rpcUrl);
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
-    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-    this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 
