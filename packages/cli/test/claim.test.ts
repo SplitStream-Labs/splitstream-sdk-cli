@@ -39,6 +39,7 @@ interface FakeClientOptions {
 function fakeClient(options: FakeClientOptions = {}) {
   const built: string[] = [];
   const submitted: string[] = [];
+  const checked: string[] = [];
   const contributor = options.contributor ?? ADDRESS_A;
 
   const onChainRoot = options.onChainRoot === undefined ? fixtureRoot() : options.onChainRoot;
@@ -58,7 +59,10 @@ function fakeClient(options: FakeClientOptions = {}) {
             replaced: false,
             claimsOpenAt: postedAt + 86_400n,
           },
-    hasClaimed: async () => options.alreadyClaimed ?? false,
+    hasClaimed: async (_cycleId: number, address: string) => {
+      checked.push(address);
+      return options.alreadyClaimed ?? false;
+    },
     buildClaimTx: async () => {
       built.push('credit_claim');
       return dummyTransaction(contributor);
@@ -74,7 +78,7 @@ function fakeClient(options: FakeClientOptions = {}) {
   };
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { client: client as never, built, submitted };
+  return { client: client as never, built, submitted, checked };
 }
 
 function baseFlags(manifest: string, extra: Partial<ClaimFlags> = {}): ClaimFlags {
@@ -170,6 +174,57 @@ describe('runClaim', () => {
 
     expect(built).toEqual(['credit_claim']);
     expect(output()).toContain('Skipping withdraw');
+  });
+
+  it('prints the preflight plan and exits without touching a wallet or transaction in dry-run mode', async () => {
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted, checked } = fakeClient();
+    const output = captureStdout();
+
+    await runClaim(
+      baseFlags(manifest, {
+        contributor: ADDRESS_A,
+        wallet: 'hardware',
+        dryRun: true,
+      }),
+      {
+        client,
+        confirm: async () => {
+          throw new Error('dry run must not prompt');
+        },
+      },
+    );
+
+    expect(checked).toEqual([ADDRESS_A]);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+    const printed = output();
+    expect(printed).toContain('proof length');
+    expect(printed).toContain('1 nodes');
+    expect(printed).toContain(fixtureRoot());
+    expect(printed).toContain('claims open');
+    expect(printed).toContain('Dry run complete');
+  });
+
+  it('uses the local key to identify the claimant for a dry run without an explicit contributor', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted, checked } = fakeClient();
+
+    await runClaim(baseFlags(manifest, { dryRun: true }), { client });
+
+    expect(checked).toEqual([ADDRESS_A]);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('requires an explicit contributor or local key in dry-run mode instead of reading a Ledger', async () => {
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client } = fakeClient();
+
+    await expect(
+      runClaim(baseFlags(manifest, { dryRun: true, wallet: 'hardware' }), { client }),
+    ).rejects.toThrow(/--dry-run needs --contributor .* or SPLITSTREAM_DEV_SECRET_KEY/);
   });
 
   it('refuses to submit a proof whose recomputed root disagrees with the manifest', async () => {

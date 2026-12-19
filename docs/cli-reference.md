@@ -27,12 +27,19 @@ splitstream <command> --help
 | `status` | yes | Vault reserve, recent cycle distributions, contributor position |
 | `claim` | yes | Claim a cycle allocation, and optionally withdraw it |
 | `report` | yes | Generate the per-cycle markdown transparency report |
+| `verify` | only with `--rpc-url` | Validate a manifest and optionally compare its root with the vault |
 
 Configuration precedence is flags, then `SPLITSTREAM_*` environment variables,
 then a JSON config file. `status`, `claim` and `report` accept
 `--rpc-url <url>`, `--network-passphrase <passphrase>`, `--vault <id>` and
 `--token <id>` to override the environment for one invocation. `simulate` does
 not, because it never touches the chain.
+
+`verify` runs locally without chain configuration when given `--manifest
+<path>` (or `--repo` with `--cycle`). It checks manifest syntax, issue totals,
+per-entry payout arithmetic, pool/dust totals, and the recomputed Merkle root.
+Pass `--rpc-url` to compare the manifest root with the on-chain root; the
+network passphrase and contract IDs must also be configured.
 
 A command that fails prints one line and exits non-zero.
 
@@ -102,6 +109,7 @@ transactions.
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
+| `--dry-run` | off | Run preflight checks and print the plan without building, signing or submitting transactions |
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
@@ -113,10 +121,15 @@ transactions.
 `--wallet` accepts only `local` or `hardware`. Without it you are prompted.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
 the local testnet key if one is configured, otherwise the connected Ledger
-device, matched against the manifest before anything is signed.
+device, matched against the manifest before anything is signed. With
+`--dry-run`, no wallet is accessed: identify the claimant with `--contributor`
+or `SPLITSTREAM_DEV_SECRET_KEY`. The command still reads chain state and runs
+the normal preflight checks, then prints the plan (including proof length,
+manifest and on-chain roots, and challenge-window state) and exits before
+building or signing a transaction.
 
-`claim` has no `--json` flag: it is an interactive signing flow, and its output
-is the transaction hashes it submitted.
+`claim` has no `--json` flag. Its normal mode is an interactive signing flow;
+`--dry-run` prints a preflight plan instead.
 
 ## `splitstream report`
 
@@ -139,6 +152,28 @@ Generates the per-cycle markdown transparency report.
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.
 
+## `splitstream verify`
+
+Validates a manifest offline, including its arithmetic and a locally
+recomputed Merkle root. A vault comparison is optional and read-only.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--manifest <path>` | — | Manifest JSON file to validate |
+| `--repo <owner/name\|path>` | — | Load the cycle manifest from a remote repository or local checkout |
+| `--ref <ref>` | `main` | Git ref to read manifests from |
+| `--cycle <id>` | — | Expected cycle id; required with `--repo` |
+| `--rpc-url <url>` | — | Opt in to comparing the manifest root with the on-chain root |
+| `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
+| `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
+| `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+
+Any failed check is printed in the results table and exits non-zero. The
+on-chain check only runs when `--rpc-url` is passed; the other network settings
+may come from flags, environment variables, or config. If a manifest is loaded
+from a path, its cycle id is used unless `--cycle` is also provided to assert
+an expected id.
+
 ## Examples
 
 ```bash
@@ -148,6 +183,8 @@ splitstream status --contributor GABC...XYZ
 splitstream status --cycles 10 --json
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 splitstream report --cycle 3 --manifest manifests/cycle-3.json
 splitstream report --cycle 3 --stdout > report.md
+splitstream verify --manifest manifests/cycle-3.json
 ```

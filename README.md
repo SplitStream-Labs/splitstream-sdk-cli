@@ -48,7 +48,8 @@ Run the CLI straight from the build output:
 node packages/cli/dist/index.js --help
 ```
 
-`npm run typecheck` type-checks both workspaces without emitting anything.
+`npm run typecheck` builds the SDK first, then type-checks both workspaces
+without additional emit.
 
 ## Repository layout
 
@@ -72,6 +73,8 @@ They are always two separately signed transactions, and `splitstream claim` offe
 Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly. It also compares the manifest root with the root the vault actually stored via `get_cycle_info`, and refuses a stale manifest whose root was challenged and replaced.
 
 A posted root is **not immediately claimable**: `splitstream-core` gives maintainers a fixed 24-hour (`86_400s`) challenge window in which a bad root can be replaced once. `credit_claim` rejects early claims with `ClaimsNotYetOpen`; the CLI surfaces the window and refuses to burn a fee inside it unless `--force` is passed.
+
+Use `--dry-run` to print the claim plan, proof length, roots, and challenge-window state after the normal preflight checks, without building, signing, or submitting transactions. It still reads chain state; identify the claimant with `--contributor` or `SPLITSTREAM_DEV_SECRET_KEY` so no wallet is needed.
 
 ### Cycles and manifests
 
@@ -213,6 +216,7 @@ The two-step pull payment described above — `credit_claim` then `withdraw`.
 ```bash
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 ```
 
 | Flag | Meaning |

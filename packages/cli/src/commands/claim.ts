@@ -38,6 +38,7 @@ export interface ClaimFlags {
   ref?: string;
   contributor?: string;
   wallet?: string;
+  dryRun?: boolean;
   yes?: boolean;
   force?: boolean;
   withdraw?: boolean;
@@ -98,14 +99,22 @@ export async function resolveClaimant(options: {
   explicit?: string;
   devSecretKey?: string;
   walletKind?: WalletKind;
+  dryRun?: boolean;
   networkPassphrase: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
-  if (options.walletKind !== 'hardware' && options.devSecretKey) {
+  if ((options.dryRun || options.walletKind !== 'hardware') && options.devSecretKey) {
     const { createLocalSigner } = await import('../wallet.js');
     const signer = createLocalSigner(options.devSecretKey, options.networkPassphrase);
     return signer.getPublicKey();
+  }
+
+  if (options.dryRun) {
+    throw new Error(
+      '--dry-run needs --contributor <address|handle> or SPLITSTREAM_DEV_SECRET_KEY to identify the claimant; ' +
+        'it does not connect to a wallet.',
+    );
   }
 
   return readLedgerPublicKey();
@@ -169,7 +178,8 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
-    ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    ...(!flags.dryRun && requestedWallet ? { walletKind: requestedWallet } : {}),
+    ...(flags.dryRun ? { dryRun: true } : {}),
     networkPassphrase: chain.networkPassphrase,
   });
 
@@ -213,6 +223,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
         ['contributor', `${truncateAddress(plan.contributor)} (+${plan.github})`],
         ['amount', `${formatTokenAmount(plan.amount, plan.tokenDecimals)} tokens`],
         ['manifest', plan.manifestSource],
+        ['proof length', `${plan.proof.length} nodes`],
         ['recomputed root', plan.computedRoot],
         ['manifest root', plan.manifestRoot],
         ['root check', plan.rootMatches ? 'matches' : 'MISMATCH'],
@@ -271,6 +282,11 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
         'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
+  }
+
+  if (flags.dryRun === true) {
+    process.stdout.write(note('Dry run complete; no transactions were built, signed, or submitted.\n'));
+    return;
   }
 
   const walletKind = requestedWallet ?? (await promptWalletKind('local'));
@@ -344,6 +360,7 @@ export function registerClaimCommand(program: Command): void {
     .option('--ref <ref>', 'git ref to read manifests from', 'main')
     .option('--contributor <address|handle>', 'who is claiming; defaults to the signing wallet')
     .option('--wallet <kind>', 'signing method: local or hardware')
+    .option('--dry-run', 'show the claim plan and run preflight checks without signing or submitting')
     .option('-y, --yes', 'skip the confirmation prompt')
     .option('--force', 'proceed even if the manifest root does not match the recomputed tree')
     .option('--no-withdraw', 'stop after credit_claim; do not offer withdraw')
