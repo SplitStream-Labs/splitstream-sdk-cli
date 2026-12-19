@@ -275,6 +275,16 @@ describe('runClaim', () => {
     ).rejects.toThrow(/"local" or "hardware"/);
   });
 
+  it('rejects an invalid Ledger derivation path', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client } = fakeClient();
+
+    await expect(
+      runClaim(baseFlags(manifest, { derivationPath: '44/148/0' }), { client }),
+    ).rejects.toThrow(/apostrophe-hardened components/);
+  });
+
   it('does not submit anything when the user declines the confirmation', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });
