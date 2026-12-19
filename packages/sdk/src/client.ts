@@ -63,6 +63,7 @@ export interface SplitStreamClientOptions {
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
   pollTimeoutMs?: number;
+  simulationSource?: string;
 }
 
 /** Result of {@link SplitStreamClient.submitSigned}. */
@@ -112,6 +113,18 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
+function requireSimulationSource(value: string | undefined): string {
+  if (value === undefined) {
+    return StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+  }
+  if (typeof value !== 'string' || !StrKey.isValidEd25519PublicKey(value)) {
+    throw new SplitStreamError(
+      `simulationSource must be a valid Stellar account (G...), received "${String(value)}"`,
+    );
+  }
+  return value;
+}
+
 /**
  * Typed client for the deployed splitstream-core vault.
  *
@@ -132,7 +145,7 @@ export class SplitStreamClient {
   private readonly token: Contract;
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
-  /** All-zero account used as the source for read-only simulations. */
+  /** Account used as the source for read-only simulations. */
   private readonly simulationSource: string;
 
   constructor(options: SplitStreamClientOptions) {
@@ -146,7 +159,7 @@ export class SplitStreamClient {
     this.token = new Contract(this.tokenContractId);
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
-    this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+    this.simulationSource = requireSimulationSource(options.simulationSource);
   }
 
   // ---------------------------------------------------------------- reads

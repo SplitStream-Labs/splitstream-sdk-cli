@@ -7,6 +7,7 @@ import {
   Operation,
   SorobanDataBuilder,
   StrKey,
+  Transaction,
   TransactionBuilder,
   nativeToScVal,
   rpc,
@@ -25,6 +26,7 @@ interface TestConfig {
   networkPassphrase: string;
   vaultContractId: string;
   tokenContractId: string;
+  simulationSource?: string;
 }
 
 const CONFIG: TestConfig = {
@@ -128,6 +130,45 @@ describe('SplitStreamClient constructor', () => {
     expect(() => client({}, { vaultContractId: '' })).toThrow(SplitStreamError);
     expect(() => client({}, { tokenContractId: 'GABC' })).toThrow(/contract id/);
     expect(() => client({}, { rpcUrl: 'not-a-url' })).toThrow(/absolute http/);
+  });
+
+  it('rejects a malformed simulation source', () => {
+    expect(() => client({}, { simulationSource: '' })).toThrow(SplitStreamError);
+    expect(() => client({}, { simulationSource: 'not-an-address' })).toThrow(/simulationSource/);
+    expect(() => client({}, { simulationSource: VAULT_ID })).toThrow(/simulationSource/);
+  });
+});
+
+describe('simulation source', () => {
+  it('defaults to the all-zero account in the built simulation transaction', async () => {
+    let source: string | undefined;
+    const subject = client({
+      simulateTransaction: async (tx) => {
+        if (!(tx instanceof Transaction)) throw new Error('expected a transaction');
+        source = tx.source;
+        return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+      },
+    });
+    await subject.getBalance(CONTRIBUTOR);
+    expect(source).toBe(StrKey.encodeEd25519PublicKey(new Uint8Array(32)));
+  });
+
+  it('uses a custom simulation source in the built simulation transaction', async () => {
+    const simulationSource = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 11)).publicKey();
+    const sources: string[] = [];
+    const subject = client(
+      {
+        simulateTransaction: async (tx) => {
+          if (!(tx instanceof Transaction)) throw new Error('expected a transaction');
+          sources.push(tx.source);
+          return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+        },
+      },
+      { simulationSource },
+    );
+    await subject.getBalance(CONTRIBUTOR);
+    await subject.getTotalCredited();
+    expect(sources).toEqual([simulationSource, simulationSource]);
   });
 });
 

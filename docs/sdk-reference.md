@@ -35,6 +35,7 @@ const client = new SplitStreamClient({
 | `server` | no | Inject an already-constructed `rpc.Server` (a test seam) |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `simulationSource` | no | `G...` account used as the source for read simulations; default all-zero account |
 
 The constructor validates all four required values up front and throws
 `SplitStreamError` when one is missing or malformed, so a misconfigured client
@@ -43,7 +44,11 @@ fails immediately rather than at the first call.
 ### Read methods
 
 Reads run a read-only simulation and decode the return value. They never need a
-funded account.
+funded account. Each simulation transaction uses `simulationSource` as its
+source; it defaults to the all-zero Stellar account. Set `simulationSource` to a
+valid `G...` account when a read must be simulated from a specific source or
+matched to the source the application uses. `build*` methods are unaffected and
+continue to use the contributor's account.
 
 | Method | Returns |
 | --- | --- |
