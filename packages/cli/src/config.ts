@@ -84,10 +84,24 @@ function localConfigPath(): string {
   return join(process.cwd(), 'splitstream.config.json');
 }
 
+function nonEmptyPath(value: string | undefined): string | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  return value;
+}
+
 function readConfigFile(explicitPath: string | undefined): { values: ConfigFile; path?: string } {
-  const candidates = explicitPath ? [explicitPath] : [process.env.SPLITSTREAM_CONFIG, localConfigPath(), defaultConfigPath()];
+  const explicit = nonEmptyPath(explicitPath);
+  const fromEnvironment = nonEmptyPath(process.env.SPLITSTREAM_CONFIG);
+  const requiredPath = explicit ?? fromEnvironment;
+  const candidates = requiredPath ? [requiredPath] : [localConfigPath(), defaultConfigPath()];
   for (const candidate of candidates) {
-    if (!candidate || !existsSync(candidate)) continue;
+    if (!existsSync(candidate)) {
+      if (requiredPath) {
+        const source = explicit ? 'configPath' : 'SPLITSTREAM_CONFIG';
+        throw new ConfigError(`${source} points to a config file that does not exist: ${candidate}`);
+      }
+      continue;
+    }
 
     let parsed: unknown;
     try {
