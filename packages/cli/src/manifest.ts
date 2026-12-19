@@ -66,7 +66,7 @@ export function candidateLocalPaths(cycleId: number, cwd: string = process.cwd()
   ];
 }
 
-function readAndParse(path: string): LoadedManifest {
+function readAndParse(path: string, cycleId: number): LoadedManifest {
   let json: string;
   try {
     json = readFileSync(path, 'utf8');
@@ -75,10 +75,10 @@ function readAndParse(path: string): LoadedManifest {
       `could not read the manifest at ${path}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return { manifest: parseOrExplain(json, path), source: resolve(path), json };
+  return { manifest: parseOrExplain(json, path, cycleId), source: resolve(path), json };
 }
 
-function parseOrExplain(json: string, source: string): Manifest {
+function parseOrExplain(json: string, source: string, cycleId: number): Manifest {
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -88,7 +88,13 @@ function parseOrExplain(json: string, source: string): Manifest {
     );
   }
   try {
-    return parseManifest(raw);
+    const manifest = parseManifest(raw);
+    if (manifest.cycleId !== cycleId) {
+      throw new ManifestParseError(
+        `${source}: manifest declares cycleId ${manifest.cycleId}, but cycle ${cycleId} was requested`,
+      );
+    }
+    return manifest;
   } catch (error) {
     if (error instanceof ManifestParseError) {
       throw new ManifestParseError(`${source}: ${error.message}`);
@@ -111,7 +117,7 @@ function looksLikeLocalRepo(repo: string): boolean {
 
 function localRepoManifest(repo: string, cycleId: number): LoadedManifest | null {
   for (const candidate of candidateLocalPaths(cycleId, repo)) {
-    if (existsSync(candidate)) return readAndParse(candidate);
+    if (existsSync(candidate)) return readAndParse(candidate, cycleId);
   }
   return null;
 }
@@ -128,7 +134,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   const { cycleId } = options;
 
   if (options.manifestPath) {
-    return readAndParse(options.manifestPath);
+    return readAndParse(options.manifestPath, cycleId);
   }
 
   if (options.repo && looksLikeLocalRepo(options.repo)) {
@@ -163,11 +169,11 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     // both the parser and the caller (a second `response.text()` rejects with
     // "Body is unusable").
     const json = await response.text();
-    return { manifest: parseOrExplain(json, url), source: url, json };
+    return { manifest: parseOrExplain(json, url, cycleId), source: url, json };
   }
 
   for (const candidate of candidateLocalPaths(cycleId)) {
-    if (existsSync(candidate)) return readAndParse(candidate);
+    if (existsSync(candidate)) return readAndParse(candidate, cycleId);
   }
 
   throw new ManifestNotFoundError(

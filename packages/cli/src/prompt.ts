@@ -8,8 +8,17 @@ import type { WalletKind } from './wallet.js';
  * plumbing, and keeps the interactive surface easy to stub in tests.
  */
 
+function requireInteractive(requiredFlags: string): void {
+  if (process.stdin.isTTY !== true) {
+    throw new Error(
+      `this command needs an interactive terminal; pass ${requiredFlags} for non-interactive use`,
+    );
+  }
+}
+
 /** Asks which signing method to use. */
 export async function promptWalletKind(defaultKind: WalletKind = 'local'): Promise<WalletKind> {
+  requireInteractive('--wallet local or --wallet hardware');
   const answer = await inquirer.prompt<{ wallet: WalletKind }>([
     {
       type: 'select',
@@ -32,7 +41,12 @@ export async function promptWalletKind(defaultKind: WalletKind = 'local'): Promi
 }
 
 /** Yes/no confirmation, defaulting to `true` so the common path is one keypress. */
-export async function promptConfirm(message: string, defaultValue = true): Promise<boolean> {
+export async function promptConfirm(
+  message: string,
+  defaultValue = true,
+  requiredFlags = '--yes (-y)',
+): Promise<boolean> {
+  requireInteractive(requiredFlags);
   const answer = await inquirer.prompt<{ confirmed: boolean }>([
     { type: 'confirm', name: 'confirmed', message, default: defaultValue },
   ]);

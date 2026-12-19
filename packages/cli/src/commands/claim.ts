@@ -99,6 +99,7 @@ export async function resolveClaimant(options: {
   devSecretKey?: string;
   walletKind?: WalletKind;
   networkPassphrase: string;
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
@@ -108,7 +109,7 @@ export async function resolveClaimant(options: {
     return signer.getPublicKey();
   }
 
-  return readLedgerPublicKey();
+  return (options.readLedgerPublicKey ?? readLedgerPublicKey)();
 }
 
 async function submitTransaction(
@@ -143,6 +144,12 @@ export interface ClaimDependencies {
    * without dialing Soroban RPC. Production callers leave this unset.
    */
   client?: SplitStreamClient;
+  /** Test seam for wallet selection. */
+  promptWalletKind?: typeof promptWalletKind;
+  /** Test seam for reading the hardware wallet address. */
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
+  /** Test seam for constructing the signing wallet. */
+  resolveSigner?: typeof resolveSigner;
 }
 
 export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}): Promise<void> {
@@ -158,6 +165,8 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const chain = requireChainConfig(config);
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
+  const selectWallet = deps.promptWalletKind ?? promptWalletKind;
+  const walletKind = requestedWallet ?? (await selectWallet('local'));
 
   const loaded = await loadManifest({
     cycleId,
@@ -169,8 +178,9 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
-    ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    walletKind,
     networkPassphrase: chain.networkPassphrase,
+    ...(deps.readLedgerPublicKey ? { readLedgerPublicKey: deps.readLedgerPublicKey } : {}),
   });
 
   const proof = buildClaimProof(loaded.manifest, claimant);
@@ -201,7 +211,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     onChainRootMatches: cycleInfo.root === proof.manifestRoot,
     cycleInfo,
     manifestSource: loaded.source,
-    walletKind: requestedWallet ?? 'local',
+    walletKind,
   };
 
   process.stdout.write(`\n${heading(`Claim cycle ${plan.cycleId}`)}\n`);
@@ -273,8 +283,6 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     );
   }
 
-  const walletKind = requestedWallet ?? (await promptWalletKind('local'));
-
   const proceed =
     flags.yes === true ||
     (await confirm(
@@ -286,7 +294,8 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     return;
   }
 
-  const claimSigner = await resolveSigner({
+  const signerResolver = deps.resolveSigner ?? resolveSigner;
+  const claimSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
@@ -309,6 +318,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const wantsWithdraw = await confirm(
     'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
     true,
+    '--no-withdraw',
   );
   if (!wantsWithdraw) {
     process.stdout.write(
@@ -318,7 +328,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     return;
   }
 
-  const withdrawSigner = await resolveSigner({
+  const withdrawSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
