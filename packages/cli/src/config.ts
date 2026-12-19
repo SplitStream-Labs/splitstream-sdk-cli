@@ -66,15 +66,39 @@ interface ConfigFile {
  * Keys we refuse to read from a config file. A key in a file is a key that can
  * be committed, copied into a Docker image, or shared in a support thread.
  */
-const FORBIDDEN_CONFIG_FILE_KEYS = [
-  'devSecretKey',
-  'dev_secret_key',
-  'secretKey',
-  'secret_key',
+const FORBIDDEN_CONFIG_FILE_KEYS = new Set([
+  'devsecretkey',
+  'secretkey',
   'secret',
   'seed',
-  'stellarSecret',
-];
+  'stellarsecret',
+]);
+
+function normalizeConfigKey(key: string): string {
+  return key.toLowerCase().replace(/[_-]/g, '');
+}
+
+function findForbiddenConfigKey(value: unknown, prefix = ''): string | undefined {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const match = findForbiddenConfigKey(value[i], `${prefix}[${i}]`);
+      if (match !== undefined) return match;
+    }
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (nested !== undefined && FORBIDDEN_CONFIG_FILE_KEYS.has(normalizeConfigKey(key))) {
+      return path;
+    }
+    const match = findForbiddenConfigKey(nested, path);
+    if (match !== undefined) return match;
+  }
+  return undefined;
+}
 
 function defaultConfigPath(): string {
   return join(homedir(), '.config', 'splitstream', 'config.json');
@@ -101,14 +125,13 @@ function readConfigFile(explicitPath: string | undefined): { values: ConfigFile;
     }
 
     const values = parsed as ConfigFile;
-    for (const forbidden of FORBIDDEN_CONFIG_FILE_KEYS) {
-      if (values[forbidden] !== undefined) {
-        throw new ConfigError(
-          `the config file at ${candidate} contains "${forbidden}". SplitStream never reads a signing key ` +
-            'from a config file: on-chain signing keys belong on a hardware wallet, and the local testnet ' +
-            'key must be supplied as the SPLITSTREAM_DEV_SECRET_KEY environment variable.',
-        );
-      }
+    const forbidden = findForbiddenConfigKey(values);
+    if (forbidden !== undefined) {
+      throw new ConfigError(
+        `the config file at ${candidate} contains "${forbidden}". SplitStream never reads a signing key ` +
+          'from a config file: on-chain signing keys belong on a hardware wallet, and the local testnet ' +
+          'key must be supplied as the SPLITSTREAM_DEV_SECRET_KEY environment variable.',
+      );
     }
     return { values, path: candidate };
   }
