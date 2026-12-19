@@ -11,7 +11,7 @@ required.
 ```bash
 npm install
 npm run build       # builds the SDK, then the CLI
-npm run typecheck   # type-checks both workspaces without emitting
+npm run typecheck   # builds the SDK first, then type-checks both workspaces
 npm test            # runs both workspaces' vitest suites
 ```
 
