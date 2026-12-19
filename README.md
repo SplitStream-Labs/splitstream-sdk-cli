@@ -154,6 +154,7 @@ const { hash } = await client.submitSigned(signedXdr);
 ```
 
 Reads: `getBalance`, `getCycleInfo`, `getCycleRoot`, `hasClaimed`, `getVesting`, `getTokenDecimals`, `getReserveBalance`, `getTotalCredited`, `getVestingReserved`, `getAvailableFunds`.
+Read simulations use the `simulationSource` client option when set and otherwise default to the all-zero Stellar account; `build*` transactions always use the contributor's account.
 Builds: `buildClaimTx`, `buildWithdrawTx`, `buildClaimVestedTx`.
 Cycle ids are `u64` on-chain and encoded as such; `getCycleInfo` decodes the vault's `CycleInfo` record (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), while `getCycleRoot` remains as a convenience alias.
 The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMerkleProof`, `computeMerkleRoot`), amount formatting (`formatTokenAmount`, `parseTokenAmount`), manifest parsing (`parseManifest`) and contract-error decoding (`SplitStreamError`).

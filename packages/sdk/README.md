@@ -51,12 +51,13 @@ const { hash, status } = await client.submitSigned(signedXdr);
 | `server` | no | Inject an `rpc.Server` (a test seam) |
 | `pollIntervalMs` | no | Poll interval while awaiting a submission; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `simulationSource` | no | `G...` account used as the source for read simulations; default all-zero account |
 
 A missing or malformed value throws `SplitStreamError` at construction, so a misconfigured client fails immediately rather than at the first call.
 
 ### Reads
 
-Reads are read-only simulations. They need no funded account.
+Reads are read-only simulations. They need no funded account. Each simulation transaction is built with `simulationSource` as its source; when unset it defaults to the all-zero Stellar account, so simple view functions work without configuration. Set `simulationSource` to a valid `G...` account when a read must be simulated from a specific source or matched to the source your application uses. This option affects read simulations only; `build*` transactions continue to use the contributor's account.
 
 | Method | Returns |
 | --- | --- |
