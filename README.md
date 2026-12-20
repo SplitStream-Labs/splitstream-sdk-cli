@@ -15,9 +15,11 @@ Client tooling for SplitStream, the pro-rata contributor payout vault on Stellar
 | **splitstream-sdk-cli** | **This repo** — the client SDK and CLI contributors claim with and maintainers simulate and report with |
 
 ![CI](https://github.com/SplitStream-Labs/splitstream-sdk-cli/actions/workflows/ci.yml/badge.svg)
-![Node](https://img.shields.io/badge/node-24-green)
+![Node](https://img.shields.io/badge/node-%3E%3D20-green)
 ![License](https://img.shields.io/github/license/SplitStream-Labs/splitstream-sdk-cli)
 [![npm](https://img.shields.io/npm/v/@splitstream/sdk)](https://www.npmjs.com/package/@splitstream/sdk)
+
+> **Node.js support:** Minimum supported version is Node.js `>=20` (`engines.node`). CI runs on Node.js 24.
 
 [SDK on npm](https://www.npmjs.com/package/@splitstream/sdk) · [Docs](https://splitstream.gitbook.io/splitstream-sdk-cli/) · [Testnet Explorer](https://stellar.expert/explorer/testnet/contract/CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
