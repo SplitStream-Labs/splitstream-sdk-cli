@@ -48,7 +48,8 @@ Run the CLI straight from the build output:
 node packages/cli/dist/index.js --help
 ```
 
-`npm run typecheck` type-checks both workspaces without emitting anything.
+`npm run typecheck` builds the SDK first, then type-checks both workspaces
+without additional emit.
 
 ## Repository layout
 
