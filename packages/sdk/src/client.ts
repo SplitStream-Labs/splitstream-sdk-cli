@@ -371,9 +371,6 @@ export class SplitStreamClient {
     if (amount < 0n) {
       throw new SplitStreamError(`claim amount must not be negative, received ${amount.toString()}`);
     }
-    if (proof.length === 0) {
-      throw new SplitStreamError('credit_claim requires a non-empty Merkle proof');
-    }
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.creditClaim,
