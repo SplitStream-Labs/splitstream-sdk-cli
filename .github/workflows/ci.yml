@@ -30,3 +30,92 @@ jobs:
 
       - name: Test (both workspaces)
         run: npm test
+
+  malware-scan:
+    name: malware-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
+
+      - name: Stop freshclam service
+        run: sudo systemctl stop clamav-freshclam || true
+
+      - name: Update virus definitions
+        run: sudo freshclam --log=/tmp/freshclam.log
+
+      - name: Scan repository files
+        run: clamscan --infected --recursive --exclude-dir=.git .
+
+  malware-scan-packages:
+    name: malware-scan-packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build release tarballs
+        run: |
+          mkdir -p dist-scan
+          npm pack ./packages/sdk --pack-destination dist-scan
+          npm pack ./packages/cli --pack-destination dist-scan
+          mkdir -p dist-scan/unpacked
+          for f in dist-scan/*.tgz; do
+            d="dist-scan/unpacked/$(basename "$f" .tgz)"
+            mkdir -p "$d"
+            tar -xzf "$f" -C "$d"
+          done
+
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
+
+      - name: Stop freshclam service
+        run: sudo systemctl stop clamav-freshclam || true
+
+      - name: Update virus definitions
+        run: sudo freshclam --log=/tmp/freshclam.log
+
+      - name: Scan release tarballs
+        run: clamscan --infected --recursive dist-scan
+
+      - name: Check for unexpected executable files in packages
+        run: |
+          found=$(find dist-scan/unpacked -type f -executable ! -name '*.js' ! -name '*.sh')
+          if [ -n "$found" ]; then
+            echo "Unexpected executable files in packages:"
+            echo "$found"
+            exit 1
+          fi
+
+  malware-scan-dependencies:
+    name: malware-scan-dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
+
+      - name: Stop freshclam service
+        run: sudo systemctl stop clamav-freshclam || true
+
+      - name: Update virus definitions
+        run: sudo freshclam --log=/tmp/freshclam.log
+
+      - name: Scan installed dependencies
+        run: clamscan --infected --recursive node_modules

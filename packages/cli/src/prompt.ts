@@ -1,5 +1,7 @@
 import inquirer from 'inquirer';
+import { Networks } from '@stellar/stellar-sdk';
 
+import { isMainnet } from './config.js';
 import type { WalletKind } from './wallet.js';
 
 /**
@@ -9,7 +11,8 @@ import type { WalletKind } from './wallet.js';
  */
 
 /** Asks which signing method to use. */
-export async function promptWalletKind(defaultKind: WalletKind = 'local'): Promise<WalletKind> {
+export async function promptWalletKind(networkPassphrase: string = Networks.TESTNET): Promise<WalletKind> {
+  const defaultKind: WalletKind = isMainnet(networkPassphrase) ? 'hardware' : 'local';
   const answer = await inquirer.prompt<{ wallet: WalletKind }>([
     {
       type: 'select',

@@ -225,6 +225,7 @@ splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC
 | `--manifest`, `--repo`, `--ref` | Where to read the manifest from |
 | `--contributor <address\|handle>` | Who is claiming; defaults to the signing wallet |
 | `--wallet local\|hardware` | Signing method (defaults to a prompt) |
+| `--derivation-path <path>` | Ledger derivation path (default: `44'/148'/0'`) |
 | `-y, --yes` | Skip the confirmation prompt |
 | `--force` | Proceed even when the recomputed root disagrees with the manifest |
 | `--no-withdraw` | Stop after `credit_claim` |
