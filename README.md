@@ -50,7 +50,8 @@ Run the CLI straight from the build output:
 node packages/cli/dist/index.js --help
 ```
 
-`npm run typecheck` type-checks both workspaces without emitting anything.
+`npm run typecheck` builds the SDK first, then type-checks both workspaces
+without additional emit.
 
 ## Repository layout
 
@@ -223,6 +224,7 @@ splitstream claim --cycle 3 --repo owner/name --wallet hardware
 | `--manifest`, `--repo`, `--ref` | Where to read the manifest from |
 | `--contributor <address\|handle>` | Who is claiming; defaults to the signing wallet |
 | `--wallet local\|hardware` | Signing method (defaults to a prompt) |
+| `--derivation-path <path>` | Ledger derivation path (default: `44'/148'/0'`) |
 | `-y, --yes` | Skip the confirmation prompt |
 | `--force` | Proceed even when the recomputed root disagrees with the manifest |
 | `--no-withdraw` | Stop after `credit_claim` |

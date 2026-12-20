@@ -45,9 +45,11 @@ Requires **Node.js >= 20** (CI uses the version in `.nvmrc`).
 
 ```bash
 npm install
-npm run build       # builds the SDK, then the CLI
-npm run typecheck   # type-checks both workspaces without emitting
-npm test            # runs both workspaces' vitest suites
+npm run build          # builds the SDK, then the CLI
+npm run typecheck      # type-checks both workspaces without emitting
+npm test               # runs both workspaces' vitest suites
+npm run test:coverage  # runs tests with v8 coverage and enforces thresholds
+npm run pack:check     # verifies npm pack --dry-run tarball contents after build
 # Live Testnet smoke test (off by default; free reads only, nothing is signed)
 SPLITSTREAM_TESTNET_E2E=1 npm test -w @splitstream/sdk
 ```

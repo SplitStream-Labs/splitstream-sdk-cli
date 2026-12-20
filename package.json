@@ -15,10 +15,13 @@
     "build": "npm run build -w @splitstream/sdk && npm run build -w splitstream-cli",
     "typecheck": "npm run build -w @splitstream/sdk && npm run typecheck -w @splitstream/sdk && npm run typecheck -w splitstream-cli",
     "test": "npm run test -w @splitstream/sdk && npm run test -w splitstream-cli",
+    "test:coverage": "npm run test:coverage -w @splitstream/sdk && npm run test:coverage -w splitstream-cli",
+    "pack:check": "node scripts/check-tarballs.mjs",
     "clean": "npm run clean --workspaces --if-present"
   },
   "devDependencies": {
     "@types/node": "^22.20.2",
+    "@vitest/coverage-v8": "^4.1.11",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   }
