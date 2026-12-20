@@ -30,3 +30,30 @@ jobs:
 
       - name: Test (both workspaces)
         run: npm test
+
+  malware-scan:
+    name: malware-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
+
+      - name: Update virus definitions
+        run: sudo freshclam
+
+      - name: Scan repository files
+        run: clamscan --infected --recursive --exclude-dir=.git .
+
+  dependency-review:
+    name: dependency-review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Review dependencies for known malware and vulnerabilities
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: moderate
