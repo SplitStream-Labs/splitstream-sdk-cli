@@ -35,6 +35,7 @@ const client = new SplitStreamClient({
 | `server` | no | Inject an already-constructed `rpc.Server` (a test seam) |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `transactionTimeoutSecs` | no | Transaction validity window (seconds) passed to `TransactionBuilder.setTimeout`; must be a positive integer; default `30` |
 
 The constructor validates all four required values up front and throws
 `SplitStreamError` when one is missing or malformed, so a misconfigured client

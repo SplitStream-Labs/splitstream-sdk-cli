@@ -14,7 +14,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError } from '../src/index.js';
+import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -46,13 +46,13 @@ function fakeServer(stub: ServerStub): rpc.Server {
   return stub as unknown as rpc.Server;
 }
 
-function client(stub: ServerStub, extra: Partial<TestConfig> = {}): SplitStreamClient {
+function client(stub: ServerStub, extra: Partial<SplitStreamClientOptions> = {}): SplitStreamClient {
   return new SplitStreamClient({
     ...CONFIG,
-    ...extra,
     server: fakeServer(stub),
     pollIntervalMs: 1,
     pollTimeoutMs: 500,
+    ...extra,
   });
 }
 
@@ -129,6 +129,16 @@ describe('SplitStreamClient constructor', () => {
     expect(() => client({}, { tokenContractId: 'GABC' })).toThrow(/contract id/);
     expect(() => client({}, { rpcUrl: 'not-a-url' })).toThrow(/absolute http/);
     expect(() => client({}, { rpcUrl: 'ftp://soroban-testnet.stellar.org' })).toThrow(/absolute http/);
+  });
+
+  it('defaults transactionTimeoutSecs to 30 and rejects invalid values', () => {
+    expect(client({}).transactionTimeoutSecs).toBe(30);
+    expect(client({}, { transactionTimeoutSecs: 120 }).transactionTimeoutSecs).toBe(120);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(SplitStreamError);
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(/transactionTimeoutSecs/);
+    }
   });
 });
 
@@ -314,6 +324,35 @@ describe('buildClaimTx', () => {
 
     expect(await methodOf(await subject.buildWithdrawTx(CONTRIBUTOR))).toBe('withdraw');
     expect(await methodOf(await subject.buildClaimVestedTx(CONTRIBUTOR))).toBe('claim_vested');
+  });
+
+  it('applies configured transactionTimeoutSecs to built and simulated transactions', async () => {
+    vi.useFakeTimers();
+    const fixedMs = 1_700_000_000_000;
+    const fixedSecs = Math.floor(fixedMs / 1000);
+    vi.setSystemTime(fixedMs);
+    try {
+      const simulatedTimeBounds: Array<string | undefined> = [];
+      const subject = client(
+        {
+          getAccount: async () => new Account(CONTRIBUTOR, '7'),
+          simulateTransaction: async (tx) => {
+            simulatedTimeBounds.push('timeBounds' in tx ? tx.timeBounds?.maxTime : undefined);
+            return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+          },
+        },
+        { transactionTimeoutSecs: 120 },
+      );
+
+      await subject.getBalance(CONTRIBUTOR);
+      const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, 1_000n, ['00'.repeat(32)]);
+
+      const expectedMaxTime = String(fixedSecs + 120);
+      expect(simulatedTimeBounds).toEqual([expectedMaxTime, expectedMaxTime]);
+      expect(tx.timeBounds?.maxTime).toBe(expectedMaxTime);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects an empty proof and a negative amount', async () => {

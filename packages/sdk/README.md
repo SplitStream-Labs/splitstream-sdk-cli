@@ -51,6 +51,7 @@ const { hash, status } = await client.submitSigned(signedXdr);
 | `server` | no | Inject an `rpc.Server` (a test seam) |
 | `pollIntervalMs` | no | Poll interval while awaiting a submission; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `transactionTimeoutSecs` | no | Transaction validity window in seconds for built transactions; positive integer, default `30` |
 
 A missing or malformed value throws `SplitStreamError` at construction, so a misconfigured client fails immediately rather than at the first call.
 

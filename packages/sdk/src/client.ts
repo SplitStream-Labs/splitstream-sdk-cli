@@ -69,6 +69,8 @@ export interface SplitStreamClientOptions {
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
   pollTimeoutMs?: number;
+  /** Transaction validity window in seconds for built transactions. Default 30s. */
+  transactionTimeoutSecs?: number;
 }
 
 /** Result of {@link SplitStreamClient.submitSigned}. */
@@ -79,6 +81,7 @@ export interface SubmittedTransaction {
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
+const DEFAULT_TRANSACTION_TIMEOUT_SECS = 30;
 const SUBMIT_RETRY_ATTEMPTS = 3;
 
 function delay(ms: number): Promise<void> {
@@ -112,6 +115,16 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
+function requireTransactionTimeoutSecs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_TRANSACTION_TIMEOUT_SECS;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new SplitStreamError(
+      `transactionTimeoutSecs must be a positive integer, received ${String(value)}`,
+    );
+  }
+  return value;
+}
+
 /**
  * Typed client for the deployed splitstream-core vault.
  *
@@ -125,6 +138,7 @@ export class SplitStreamClient {
   readonly networkPassphrase: string;
   readonly vaultContractId: string;
   readonly tokenContractId: string;
+  readonly transactionTimeoutSecs: number;
 
   readonly server: rpc.Server;
 
@@ -146,6 +160,7 @@ export class SplitStreamClient {
     this.token = new Contract(this.tokenContractId);
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
+    this.transactionTimeoutSecs = requireTransactionTimeoutSecs(options.transactionTimeoutSecs);
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 
@@ -167,7 +182,7 @@ export class SplitStreamClient {
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(contract.call(method, ...params))
-      .setTimeout(30)
+      .setTimeout(this.transactionTimeoutSecs)
       .build();
 
     let simulation: rpc.Api.SimulateTransactionResponse;
@@ -337,7 +352,7 @@ export class SplitStreamClient {
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(this.vault.call(method, ...params))
-      .setTimeout(30)
+      .setTimeout(this.transactionTimeoutSecs)
       .build();
 
     let simulation: rpc.Api.SimulateTransactionResponse;
