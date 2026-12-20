@@ -11,6 +11,7 @@ import { registerDoctorCommand } from './commands/doctor.js';
 import { registerReportCommand } from './commands/report.js';
 import { registerSimulateCommand } from './commands/simulate.js';
 import { registerStatusCommand } from './commands/status.js';
+import { registerVerifyCommand } from './commands/verify.js';
 import { printError } from './output.js';
 
 /**
@@ -51,6 +52,7 @@ export function buildProgram(): Command {
   registerClaimVestedCommand(program);
   registerDoctorCommand(program);
   registerReportCommand(program);
+  registerVerifyCommand(program);
 
   program.addHelpText(
     'after',
@@ -63,6 +65,7 @@ export function buildProgram(): Command {
       '  splitstream claim-vested --contributor GABC...XYZ',
       '  splitstream doctor --json',
       '  splitstream report --cycle 3 --manifest manifests/cycle-3.json',
+      '  splitstream verify --manifest manifests/cycle-3.json',
       '',
       'Configuration comes from flags, then SPLITSTREAM_* environment variables,',
       'then a JSON config file. See .env.example and SECURITY.md.',
