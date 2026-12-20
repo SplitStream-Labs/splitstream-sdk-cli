@@ -10,9 +10,11 @@ required.
 
 ```bash
 npm install
-npm run build       # builds the SDK, then the CLI
-npm run typecheck   # type-checks both workspaces without emitting
-npm test            # runs both workspaces' vitest suites
+npm run build          # builds the SDK, then the CLI
+npm run typecheck      # type-checks both workspaces without emitting
+npm test               # runs both workspaces' vitest suites
+npm run test:coverage  # runs tests with v8 coverage reports and threshold checks
+npm run pack:check     # verifies npm pack --dry-run tarball contents after build
 ```
 
 This is an npm workspace with two packages, so the root scripts fan out to each
@@ -54,6 +56,26 @@ packages/
   Merkle scheme, and the RPC client against a stubbed server.
 - `packages/cli/test/` covers the commands, configuration precedence, manifest
   loading, the wallet paths and the count-based rule.
+- `npm run test:coverage` runs Vitest with `@vitest/coverage-v8`, emits `text`,
+  `lcov`, and `json-summary` reports under each package's `coverage/` directory
+  (gitignored), and enforces the per-workspace coverage thresholds configured in
+  `packages/sdk/vitest.config.ts` and `packages/cli/vitest.config.ts`.
+
+## Published tarball contents
+
+Both workspace packages declare `"files": ["dist/**/*.js", "dist/**/*.d.ts"]`
+so published npm tarballs stay minimal and predictable. After `npm run build`,
+`npm run pack:check` runs `npm pack --dry-run --json` for each workspace and
+enforces the following contract (also run in CI):
+
+| Package | Included in tarball | Excluded from tarball |
+| --- | --- | --- |
+| `@splitstream/sdk` | `package.json`, `README.md`, `LICENSE`, compiled `dist/*.js` modules, and matching `dist/*.d.ts` declarations | Source maps (`*.map`), `src/`, `test/`, `fixtures/`, `tsconfig*.json`, `vitest.config.ts`, `coverage/`, `.env*`, `*.tsbuildinfo` |
+| `splitstream-cli` | `package.json`, `README.md`, `LICENSE`, compiled `dist/**/*.js` modules (including `dist/index.js` CLI bin and `dist/commands/*.js`), and matching `dist/**/*.d.ts` declarations | Source maps (`*.map`), `src/`, `test/`, `fixtures/`, `tsconfig*.json`, `vitest.config.ts`, `coverage/`, `.env*`, `*.tsbuildinfo` |
+
+Every entrypoint referenced by `main`, `types`, `bin`, and `exports` in each
+package's `package.json` must be present in the dry-run tarball, and every
+emitted `dist/**/*.js` file must have a matching `.d.ts` declaration.
 
 ### The cross-repo golden test
 
