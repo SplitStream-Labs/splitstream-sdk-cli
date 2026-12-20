@@ -1,0 +1,65 @@
+# Dependabot version updates.
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# The repo is a single npm workspace (packages/sdk + packages/cli) with one
+# root package-lock.json, so a single npm entry at "/" covers both packages.
+# PRs target `main`, which is where CI (.github/workflows/ci.yml) runs.
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - javascript
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+      include: scope
+    versioning-strategy: increase-if-necessary
+    groups:
+      # Keep routine minor/patch bumps to a couple of PRs a week. Majors
+      # (e.g. a new @stellar/stellar-sdk line) still get their own PR so the
+      # ABI/XDR impact can be reviewed in isolation.
+      stellar:
+        patterns:
+          - "@stellar/*"
+        update-types:
+          - minor
+          - patch
+      dev-dependencies:
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+      production-dependencies:
+        dependency-type: production
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - github_actions
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

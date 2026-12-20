@@ -113,16 +113,11 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
-function requirePollMs(value: unknown, name: string, fallback: number): number {
+function requirePositiveMs(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
-  if (
-    typeof value !== 'number' ||
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    value > MAX_TIMER_MS
-  ) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new SplitStreamError(
-      `${name} must be a finite positive number of milliseconds no greater than ${MAX_TIMER_MS}, received ${String(value)}`,
+      `${name} must be a positive finite number of milliseconds, received ${String(value)}`,
     );
   }
   return value;
@@ -162,6 +157,21 @@ export class SplitStreamClient {
     this.server = options.server ?? new rpc.Server(this.rpcUrl);
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
+    this.pollIntervalMs = requirePositiveMs(
+      options.pollIntervalMs,
+      DEFAULT_POLL_INTERVAL_MS,
+      'pollIntervalMs',
+    );
+    this.pollTimeoutMs = requirePositiveMs(
+      options.pollTimeoutMs,
+      DEFAULT_POLL_TIMEOUT_MS,
+      'pollTimeoutMs',
+    );
+    if (this.pollTimeoutMs < this.pollIntervalMs) {
+      throw new SplitStreamError(
+        `pollTimeoutMs (${this.pollTimeoutMs}) must be greater than or equal to pollIntervalMs (${this.pollIntervalMs})`,
+      );
+    }
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 
@@ -386,9 +396,6 @@ export class SplitStreamClient {
     this.assertAddress(contributor, 'contributor');
     if (amount < 0n) {
       throw new SplitStreamError(`claim amount must not be negative, received ${amount.toString()}`);
-    }
-    if (proof.length === 0) {
-      throw new SplitStreamError('credit_claim requires a non-empty Merkle proof');
     }
     return this.prepareInvocation(
       contributor,

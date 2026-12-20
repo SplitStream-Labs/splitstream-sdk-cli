@@ -79,8 +79,16 @@ export function truncateAddress(address: string, leading = 6, trailing = 6): str
 /**
  * Percentage of `part` relative to `total`, truncated to `digits` places and
  * with trailing zeros trimmed. Pure bigint: no float rounding, no drift.
+ *
+ * Truncation is toward zero, so negative results are never rounded away from
+ * zero. A zero `total` yields `'0'` rather than throwing.
+ *
+ * @throws {Error} if `digits` is not an integer between 0 and 38
  */
 export function percentOf(part: bigint, total: bigint, digits = 2): string {
+  if (!Number.isInteger(digits) || digits < 0 || digits > MAX_DECIMALS) {
+    throw new Error(`percentage digits must be an integer between 0 and ${MAX_DECIMALS}, got ${digits}`);
+  }
   if (total === 0n) return '0';
   const scaled = (part * 100n * 10n ** BigInt(digits)) / total;
   const formatted = formatTokenAmount(scaled, digits);
