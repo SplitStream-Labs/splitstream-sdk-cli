@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -7,6 +8,7 @@ import {
   buildClaimProof,
   buildMerkleTree,
   computeManifestRoot,
+  computeMerkleRoot,
   hashPair,
   merkleLeaf,
   merkleProofForLeaf,
@@ -22,6 +24,9 @@ import {
   GOLDEN,
   goldenManifest,
 } from './fixtures.js';
+
+/** A distinct, valid Stellar address per seed byte. */
+const address = (seed: number): string => Keypair.fromRawEd25519Seed(Buffer.alloc(32, seed)).publicKey();
 
 describe('merkleLeaf', () => {
   it('matches the golden leaf hashes', () => {
@@ -96,7 +101,7 @@ describe('buildMerkleTree', () => {
   it('promotes an unpaired node unchanged and still proves every leaf', () => {
     // 5 leaves forces two rounds of odd-node promotion; every leaf must still
     // produce a proof that verifies against the same root.
-    const entries = [1n, 2n, 3n, 4n, 5n].map((amount) => ({ stellar: ADDRESS_A, amount }));
+    const entries = [1n, 2n, 3n, 4n, 5n].map((amount, index) => ({ stellar: address(10 + index), amount }));
     const tree = buildMerkleTree(entries);
     expect(tree.leaves).toHaveLength(5);
 
@@ -115,6 +120,52 @@ describe('buildMerkleTree', () => {
 
   it('refuses to build an empty tree', () => {
     expect(() => buildMerkleTree([])).toThrow(SplitStreamError);
+  });
+
+  it('rejects the same address twice, even with different amounts', () => {
+    expect(() =>
+      buildMerkleTree([
+        { stellar: ADDRESS_A, amount: AMOUNT_A },
+        { stellar: ADDRESS_B, amount: AMOUNT_B },
+        { stellar: ADDRESS_A, amount: AMOUNT_C },
+      ]),
+    ).toThrow(new SplitStreamError(`cannot build a Merkle tree with duplicate Stellar addresses: ${ADDRESS_A}`));
+  });
+
+  it('rejects an exact duplicate row', () => {
+    const row = { stellar: ADDRESS_B, amount: AMOUNT_B };
+    expect(() => buildMerkleTree([row, row])).toThrow(SplitStreamError);
+  });
+
+  it('names every duplicated address once', () => {
+    const inputs = [ADDRESS_C, ADDRESS_A, ADDRESS_C, ADDRESS_B, ADDRESS_A, ADDRESS_C].map((stellar, index) => ({
+      stellar,
+      amount: BigInt(index + 1),
+    }));
+    let message = '';
+    try {
+      buildMerkleTree(inputs);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    const named = message.replace(/^.*: /, '').split(', ');
+    expect(named.sort()).toEqual([ADDRESS_A, ADDRESS_C].sort());
+  });
+
+  it('rejects duplicates through computeMerkleRoot too', () => {
+    expect(() =>
+      computeMerkleRoot([
+        { stellar: ADDRESS_A, amount: 1n },
+        { stellar: ADDRESS_A, amount: 1n },
+      ]),
+    ).toThrow(SplitStreamError);
+  });
+
+  it('accepts addresses that differ only in their key bytes', () => {
+    // Two keys one byte apart sort next to each other; neither is a duplicate.
+    const low = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 0));
+    const next = StrKey.encodeEd25519PublicKey(Buffer.concat([Buffer.alloc(31, 0), Buffer.from([1])]));
+    expect(buildMerkleTree([{ stellar: next, amount: 1n }, { stellar: low, amount: 1n }]).leaves).toHaveLength(2);
   });
 });
 
@@ -281,7 +332,7 @@ describe('merkleProofForLeaf', () => {
       { stellar: ADDRESS_A, amount: AMOUNT_A },
       { stellar: ADDRESS_B, amount: AMOUNT_B },
       { stellar: ADDRESS_C, amount: AMOUNT_C },
-      { stellar: ADDRESS_A, amount: AMOUNT_B },
+      { stellar: address(4), amount: AMOUNT_B },
     ]);
     const leaf = merkleLeaf(ADDRESS_A, AMOUNT_A);
     const proof = merkleProofForLeaf(tree, leaf);

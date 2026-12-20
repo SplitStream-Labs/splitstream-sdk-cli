@@ -174,6 +174,9 @@ The rest of the surface exists so the scheme can be checked locally:
 
 `verifyMerkleProof` throws a `SplitStreamError` unless the leaf, every sibling
 and the root are each exactly 32 bytes, the same `BytesN<32>` the vault accepts.
+`buildMerkleTree` (and so `computeMerkleRoot`) throws one if the same Stellar
+address appears twice, as `parseManifest` does, because a proof lookup could not
+tell the two leaves apart.
 
 The scheme is a port, and the port must stay byte-exact — a different leaf
 pre-image, leaf order or odd-node rule fails every claim with `InvalidProof` even

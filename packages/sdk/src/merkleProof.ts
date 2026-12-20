@@ -158,17 +158,36 @@ function assertHashSize(value: Uint8Array, what: string): void {
  *
  * Leaves are ordered by ascending Stellar public-key bytes; an unpaired node is
  * promoted unchanged (matching splitstream-core's verifier).
+ *
+ * Each Stellar address may appear only once, as in a parsed manifest: with two
+ * leaves for one address, a proof lookup could not tell which one is meant.
+ *
+ * @throws {SplitStreamError} when `inputs` is empty, holds an invalid address,
+ *   or holds the same address more than once
  */
 export function buildMerkleTree(inputs: readonly MerkleLeafInput[]): MerkleTree {
   if (inputs.length === 0) {
     throw new SplitStreamError('cannot build a Merkle tree with no leaves');
   }
 
-  const sorted = [...inputs].sort((a, b) =>
-    compareBytes(stellarKeyBytes(a.stellar), stellarKeyBytes(b.stellar)),
-  );
+  const keyed = inputs.map((input) => ({ input, key: stellarKeyBytes(input.stellar) }));
+  keyed.sort((a, b) => compareBytes(a.key, b.key));
 
-  let level = sorted.map((input) => merkleLeaf(input.stellar, input.amount));
+  // Sorting puts equal keys side by side, so comparing neighbours finds every duplicate.
+  const duplicates = new Set<string>();
+  for (let index = 1; index < keyed.length; index += 1) {
+    const current = keyed[index] as (typeof keyed)[number];
+    if (bytesEqual((keyed[index - 1] as (typeof keyed)[number]).key, current.key)) {
+      duplicates.add(current.input.stellar);
+    }
+  }
+  if (duplicates.size > 0) {
+    throw new SplitStreamError(
+      `cannot build a Merkle tree with duplicate Stellar addresses: ${[...duplicates].join(', ')}`,
+    );
+  }
+
+  let level = keyed.map(({ input }) => merkleLeaf(input.stellar, input.amount));
   for (const [index, leaf] of level.entries()) {
     assertHashSize(leaf, `leaf[${index}]`);
   }
