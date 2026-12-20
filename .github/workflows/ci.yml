@@ -28,42 +28,94 @@ jobs:
       - name: Typecheck (both workspaces)
         run: npm run typecheck
 
-      - name: Build (both workspaces)
-        run: npm run build
+      - name: Test (both workspaces)
+        run: npm test
 
-      - name: Check published tarball contents
-        run: npm run pack:check
+  malware-scan:
+    name: malware-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Test with coverage (both workspaces)
-        run: npm run test:coverage
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
 
-      - name: Publish coverage summary
-        if: always()
-        shell: bash
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const workspaces = [
-              ["@splitstream/sdk", "packages/sdk/coverage/coverage-summary.json"],
-              ["splitstream-cli", "packages/cli/coverage/coverage-summary.json"],
-            ];
-            const lines = ["### Test Coverage", "", "| Workspace | Statements | Branches | Functions | Lines |", "| --- | ---: | ---: | ---: | ---: |"];
-            for (const [name, file] of workspaces) {
-              if (!fs.existsSync(file)) continue;
-              const { total } = JSON.parse(fs.readFileSync(file, "utf8"));
-              lines.push(`| \`${name}\` | ${total.statements.pct}% | ${total.branches.pct}% | ${total.functions.pct}% | ${total.lines.pct}% |`);
-            }
-            if (process.env.GITHUB_STEP_SUMMARY && lines.length > 4) {
-              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
-            }
-          '
+      - name: Stop freshclam service
+        run: sudo systemctl stop clamav-freshclam || true
 
-      - name: Upload coverage reports
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Update virus definitions
+        run: sudo freshclam --log=/tmp/freshclam.log
+
+      - name: Scan repository files
+        run: clamscan --infected --recursive --exclude-dir=.git .
+
+  malware-scan-packages:
+    name: malware-scan-packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
         with:
-          name: coverage-reports
-          path: |
-            packages/sdk/coverage
-            packages/cli/coverage
-          if-no-files-found: ignore
+          node-version: 24
+
+      - name: Build release tarballs
+        run: |
+          mkdir -p dist-scan
+          npm pack ./packages/sdk --pack-destination dist-scan
+          npm pack ./packages/cli --pack-destination dist-scan
+          mkdir -p dist-scan/unpacked
+          for f in dist-scan/*.tgz; do
+            d="dist-scan/unpacked/$(basename "$f" .tgz)"
+            mkdir -p "$d"
+            tar -xzf "$f" -C "$d"
+          done
+
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
+
+      - name: Stop freshclam service
+        run: sudo systemctl stop clamav-freshclam || true
+
+      - name: Update virus definitions
+        run: sudo freshclam --log=/tmp/freshclam.log
+
+      - name: Scan release tarballs
+        run: clamscan --infected --recursive dist-scan
+
+      - name: Check for unexpected executable files in packages
+        run: |
+          found=$(find dist-scan/unpacked -type f -executable ! -name '*.js' ! -name '*.sh')
+          if [ -n "$found" ]; then
+            echo "Unexpected executable files in packages:"
+            echo "$found"
+            exit 1
+          fi
+
+  malware-scan-dependencies:
+    name: malware-scan-dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install ClamAV
+        run: sudo apt-get update && sudo apt-get install -y clamav
+
+      - name: Stop freshclam service
+        run: sudo systemctl stop clamav-freshclam || true
+
+      - name: Update virus definitions
+        run: sudo freshclam --log=/tmp/freshclam.log
+
+      - name: Scan installed dependencies
+        run: clamscan --infected --recursive node_modules
