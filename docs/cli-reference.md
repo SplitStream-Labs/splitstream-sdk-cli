@@ -28,6 +28,7 @@ splitstream <command> --help
 | `status` | yes | Vault reserve, recent cycle distributions, contributor position |
 | `claim` | yes | Claim a cycle allocation, and optionally withdraw it |
 | `report` | yes | Generate the per-cycle markdown transparency report |
+| `verify` | only with `--rpc-url` | Validate a manifest and optionally compare its root with the vault |
 
 Configuration precedence is flags, then `SPLITSTREAM_*` environment variables,
 then a JSON config file. The global `--config <path>` flag selects the config
@@ -36,6 +37,12 @@ file and overrides `SPLITSTREAM_CONFIG` and the default candidate paths.
 `--network-passphrase <passphrase>`, `--vault <id>` and `--token <id>` to
 override the environment for one invocation. `simulate` does not, because it
 never touches the chain.
+
+`verify` runs locally without chain configuration when given `--manifest
+<path>` (or `--repo` with `--cycle`). It checks manifest syntax, issue totals,
+per-entry payout arithmetic, pool/dust totals, and the recomputed Merkle root.
+Pass `--rpc-url` to compare the manifest root with the on-chain root; the
+network passphrase and contract IDs must also be configured.
 
 A command that fails prints one line and exits non-zero.
 
@@ -142,6 +149,28 @@ Generates the per-cycle markdown transparency report.
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.
 
+## `splitstream verify`
+
+Validates a manifest offline, including its arithmetic and a locally
+recomputed Merkle root. A vault comparison is optional and read-only.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--manifest <path>` | — | Manifest JSON file to validate |
+| `--repo <owner/name\|path>` | — | Load the cycle manifest from a remote repository or local checkout |
+| `--ref <ref>` | `main` | Git ref to read manifests from |
+| `--cycle <id>` | — | Expected cycle id; required with `--repo` |
+| `--rpc-url <url>` | — | Opt in to comparing the manifest root with the on-chain root |
+| `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
+| `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
+| `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+
+Any failed check is printed in the results table and exits non-zero. The
+on-chain check only runs when `--rpc-url` is passed; the other network settings
+may come from flags, environment variables, or config. If a manifest is loaded
+from a path, its cycle id is used unless `--cycle` is also provided to assert
+an expected id.
+
 ## Examples
 
 ```bash
@@ -153,4 +182,5 @@ splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
 splitstream report --cycle 3 --manifest manifests/cycle-3.json
 splitstream report --cycle 3 --stdout > report.md
+splitstream verify --manifest manifests/cycle-3.json
 ```

@@ -12,6 +12,7 @@ import chalk from 'chalk';
 import {
   explorerTxUrl,
   loadConfig,
+  loadDevSecretKey,
   networkLabel,
   requireChainConfig,
   type ChainConfig,
@@ -19,7 +20,14 @@ import {
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
-import { readLedgerPublicKey, resolveSigner, type Signer, type WalletKind } from '../wallet.js';
+import {
+  DEFAULT_LEDGER_PATH,
+  parseDerivationPath,
+  readLedgerPublicKey,
+  resolveSigner,
+  type Signer,
+  type WalletKind,
+} from '../wallet.js';
 
 /**
  * `splitstream claim` - the two-step pull payment.
@@ -47,7 +55,7 @@ export interface ClaimFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
-  configPath?: string;
+  derivationPath?: string;
 }
 
 /** Everything the claim flow decided, for printing and for tests. */
@@ -87,6 +95,11 @@ function parseWalletKind(value: string | undefined): WalletKind | undefined {
   throw new Error(`--wallet must be "local" or "hardware", received "${value}"`);
 }
 
+function parseClaimDerivationPath(value: string | undefined): string {
+  if (value === undefined) return DEFAULT_LEDGER_PATH;
+  return parseDerivationPath(value);
+}
+
 /**
  * Works out which manifest row is being claimed.
  *
@@ -100,6 +113,7 @@ export async function resolveClaimant(options: {
   devSecretKey?: string;
   walletKind?: WalletKind;
   networkPassphrase: string;
+  derivationPath?: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
@@ -109,7 +123,7 @@ export async function resolveClaimant(options: {
     return signer.getPublicKey();
   }
 
-  return readLedgerPublicKey();
+  return readLedgerPublicKey(options.derivationPath ?? DEFAULT_LEDGER_PATH);
 }
 
 async function submitTransaction(
@@ -158,8 +172,10 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     ...(flags.token ? { tokenContractId: flags.token } : {}),
   });
   const chain = requireChainConfig(config);
+  const devSecretKey = loadDevSecretKey();
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
+  const derivationPath = parseClaimDerivationPath(flags.derivationPath);
 
   const loaded = await loadManifest({
     cycleId,
@@ -170,9 +186,10 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
 
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     ...(requestedWallet ? { walletKind: requestedWallet } : {}),
     networkPassphrase: chain.networkPassphrase,
+    derivationPath,
   });
 
   const proof = buildClaimProof(loaded.manifest, claimant);
@@ -275,7 +292,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     );
   }
 
-  const walletKind = requestedWallet ?? (await promptWalletKind('local'));
+  const walletKind = requestedWallet ?? (await promptWalletKind(chain.networkPassphrase));
 
   const proceed =
     flags.yes === true ||
@@ -291,8 +308,9 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const claimSigner = await resolveSigner({
     kind: walletKind,
     expectedAddress: plan.contributor,
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
+    derivationPath,
     select: () => promptWalletKind('local'),
   });
 
@@ -323,8 +341,9 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
   const withdrawSigner = await resolveSigner({
     kind: walletKind,
     expectedAddress: plan.contributor,
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
+    derivationPath,
     select: () => promptWalletKind('local'),
   });
 
@@ -346,6 +365,7 @@ export function registerClaimCommand(program: Command): void {
     .option('--ref <ref>', 'git ref to read manifests from', 'main')
     .option('--contributor <address|handle>', 'who is claiming; defaults to the signing wallet')
     .option('--wallet <kind>', 'signing method: local or hardware')
+    .option('--derivation-path <path>', "Ledger derivation path (default: 44'/148'/0')")
     .option('-y, --yes', 'skip the confirmation prompt')
     .option('--force', 'proceed even if the manifest root does not match the recomputed tree')
     .option('--no-withdraw', 'stop after credit_claim; do not offer withdraw')

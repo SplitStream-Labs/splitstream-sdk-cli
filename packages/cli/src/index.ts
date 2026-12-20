@@ -9,6 +9,7 @@ import { registerClaimCommand } from './commands/claim.js';
 import { registerReportCommand } from './commands/report.js';
 import { registerSimulateCommand } from './commands/simulate.js';
 import { registerStatusCommand } from './commands/status.js';
+import { registerVerifyCommand } from './commands/verify.js';
 import { printError } from './output.js';
 
 /**
@@ -48,6 +49,7 @@ export function buildProgram(): Command {
   registerStatusCommand(program);
   registerClaimCommand(program);
   registerReportCommand(program);
+  registerVerifyCommand(program);
 
   program.addHelpText(
     'after',
@@ -58,6 +60,7 @@ export function buildProgram(): Command {
       '  splitstream status --contributor GABC...XYZ',
       '  splitstream claim --cycle 3 --manifest manifests/cycle-3.json',
       '  splitstream report --cycle 3 --manifest manifests/cycle-3.json',
+      '  splitstream verify --manifest manifests/cycle-3.json',
       '',
       'Configuration comes from flags, then SPLITSTREAM_* environment variables,',
       'then a JSON config file (--config <path>, SPLITSTREAM_CONFIG,',
