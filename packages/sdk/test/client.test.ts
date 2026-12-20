@@ -14,7 +14,12 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
+import {
+  SplitStreamClient,
+  SplitStreamError,
+  TOKEN_METHODS,
+  type SplitStreamClientOptions,
+} from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -235,6 +240,42 @@ describe('read methods', () => {
       simulateTransaction: async () => simulationSuccess(nativeToScVal(reserve, { type: 'i128' })),
     });
     await expect(subject2.getReserveBalance()).resolves.toBe(reserve);
+  });
+
+  it('reads token symbol from string and bytes responses and surfaces errors', async () => {
+    expect(TOKEN_METHODS.symbol).toBe('symbol');
+
+    const calledMethods: string[] = [];
+    const subjectStr = client({
+      simulateTransaction: async (tx) => {
+        const operation = tx.operations[0];
+        if (
+          operation?.type === 'invokeHostFunction' &&
+          operation.func.type === 'hostFunctionTypeInvokeContract'
+        ) {
+          calledMethods.push(operation.func.invokeContract.functionName.toString());
+        }
+        return simulationSuccess(nativeToScVal('USDC', { type: 'string' }));
+      },
+    });
+    await expect(subjectStr.getTokenSymbol()).resolves.toBe('USDC');
+    expect(calledMethods).toEqual(['symbol']);
+
+    const subjectBytes = client({
+      simulateTransaction: async () =>
+        simulationSuccess(xdr.ScVal.scvBytes(new TextEncoder().encode('SPLIT'))),
+    });
+    await expect(subjectBytes.getTokenSymbol()).resolves.toBe('SPLIT');
+
+    const subjectErr = client({
+      simulateTransaction: async () => simulationError('HostError: missing symbol'),
+    });
+    await expect(subjectErr.getTokenSymbol()).rejects.toThrow(SplitStreamError);
+
+    const subjectBad = client({
+      simulateTransaction: async () => simulationSuccess(nativeToScVal(42, { type: 'u32' })),
+    });
+    await expect(subjectBad.getTokenSymbol()).rejects.toThrow(/string or bytes/);
   });
 
   it('reads the vault liability ledger and free funds', async () => {

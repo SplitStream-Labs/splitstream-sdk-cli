@@ -91,6 +91,7 @@ export {
   scValToBool,
   scValToHexOrNull,
   scValToNativeValue,
+  scValToString,
   u32ToScVal,
   u64ToScVal,
   xdr,

@@ -73,6 +73,8 @@ export interface StatusResult {
   readonly vaultContractId: string;
   readonly tokenContractId: string;
   readonly tokenDecimals: number;
+  /** Payout token symbol read from the token contract, or null when unavailable. */
+  readonly tokenSymbol: string | null;
   /** Total token balance held by the vault, including liabilities. */
   readonly reserveBalance: bigint;
   /** Tokens above credited balances and vesting liability. */
@@ -125,14 +127,23 @@ export async function collectStatus(
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
 ): Promise<StatusResult> {
-  const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
-    await Promise.all([
-      client.getTokenDecimals(),
-      client.getReserveBalance(),
-      client.getAvailableFunds(),
-      client.getTotalCredited(),
-      client.getVestingReserved(),
-    ]);
+  const [
+    tokenDecimals,
+    tokenSymbol,
+    reserveBalance,
+    availableFunds,
+    totalCredited,
+    vestingReserved,
+  ] = await Promise.all([
+    client.getTokenDecimals(),
+    typeof client.getTokenSymbol === 'function'
+      ? client.getTokenSymbol().catch(() => null)
+      : Promise.resolve(null),
+    client.getReserveBalance(),
+    client.getAvailableFunds(),
+    client.getTotalCredited(),
+    client.getVestingReserved(),
+  ]);
   const cycleIds = resolveCycleIds(flags, cwd);
 
   const cycles: CycleStatus[] = [];
@@ -200,6 +211,7 @@ export async function collectStatus(
   return {
     ...meta,
     tokenDecimals,
+    tokenSymbol,
     reserveBalance,
     availableFunds,
     totalCredited,
@@ -226,20 +238,23 @@ export function cycleStatusText(cycle: CycleStatus): string {
 
 export function printStatus(result: StatusResult): void {
   const decimals = result.tokenDecimals;
+  const unitSuffix = result.tokenSymbol ? ` ${result.tokenSymbol}` : '';
 
   process.stdout.write(`\n${heading(`SplitStream status - ${result.network}`)}\n`);
   process.stdout.write(`${label('rpc:')} ${result.rpcUrl}\n`);
   process.stdout.write(`${label('vault:')} ${result.vaultContractId}\n`);
-  process.stdout.write(`${label('token:')} ${result.tokenContractId}\n\n`);
+  process.stdout.write(
+    `${label('token:')} ${result.tokenContractId}${result.tokenSymbol ? ` (${result.tokenSymbol})` : ''}\n\n`,
+  );
 
   process.stdout.write(
     `${heading('Vault reserve')}\n${renderTable(
       ['metric', 'value'],
       [
-        ['token balance (on hand)', formatTokenAmountWithSeparators(result.reserveBalance, decimals)],
-        ['credited to contributors', formatTokenAmountWithSeparators(result.totalCredited, decimals)],
-        ['vesting liability', formatTokenAmountWithSeparators(result.vestingReserved, decimals)],
-        ['available funds (sweepable)', formatTokenAmountWithSeparators(result.availableFunds, decimals)],
+        ['token balance (on hand)', `${formatTokenAmountWithSeparators(result.reserveBalance, decimals)}${unitSuffix}`],
+        ['credited to contributors', `${formatTokenAmountWithSeparators(result.totalCredited, decimals)}${unitSuffix}`],
+        ['vesting liability', `${formatTokenAmountWithSeparators(result.vestingReserved, decimals)}${unitSuffix}`],
+        ['available funds (sweepable)', `${formatTokenAmountWithSeparators(result.availableFunds, decimals)}${unitSuffix}`],
         ['token decimals', String(decimals)],
       ],
     )}\n\n`,
@@ -275,15 +290,15 @@ export function printStatus(result: StatusResult): void {
     const vestingText =
       vesting === null
         ? 'none'
-        : `${formatTokenAmount(vesting.total - vesting.claimed, decimals)} unvested of ` +
-          `${formatTokenAmount(vesting.total, decimals)} (starts at ledger ${vesting.startLedger}, ` +
+        : `${formatTokenAmount(vesting.total - vesting.claimed, decimals)}${unitSuffix} unvested of ` +
+          `${formatTokenAmount(vesting.total, decimals)}${unitSuffix} (starts at ledger ${vesting.startLedger}, ` +
           `${vesting.durationLedgers} ledgers)`;
 
     process.stdout.write(
       `${heading(`Contributor ${truncateAddress(result.contributor.address)}`)}\n${renderTable(
         ['metric', 'value'],
         [
-          ['claimable in vault', formatTokenAmountWithSeparators(result.contributor.balance, decimals)],
+          ['claimable in vault', `${formatTokenAmountWithSeparators(result.contributor.balance, decimals)}${unitSuffix}`],
           ['vesting', vestingText],
           [
             'pending claimable cycles',
@@ -314,10 +329,10 @@ export function printStatus(result: StatusResult): void {
         ['metric', 'value'],
         [
           ['manifest', result.manifest.source],
-          ['pool funded', formatTokenAmountWithSeparators(result.manifest.poolAmount, decimals)],
+          ['pool funded', `${formatTokenAmountWithSeparators(result.manifest.poolAmount, decimals)}${unitSuffix}`],
           ['contributors', String(result.manifest.contributorCount)],
           ['issues closed', String(result.manifest.totalIssuesClosed)],
-          ['dust', formatTokenAmountWithSeparators(result.manifest.dustRemainder, decimals)],
+          ['dust', `${formatTokenAmountWithSeparators(result.manifest.dustRemainder, decimals)}${unitSuffix}`],
         ],
       )}\n`,
     );

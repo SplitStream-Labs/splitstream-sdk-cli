@@ -101,6 +101,33 @@ export function scValToBool(value: xdr.ScVal, what: string): boolean {
   return native;
 }
 
+/** Decodes a string, symbol, or UTF-8 bytes ScVal into a non-empty string. */
+export function scValToString(value: xdr.ScVal, what: string): string {
+  const native = nativeOrThrow(value, what);
+  let text: string;
+  if (typeof native === 'string') {
+    text = native;
+  } else if (native instanceof Uint8Array) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(native);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new SplitStreamError(`${what} returned bytes that are not valid UTF-8`, {
+        details: detail,
+      });
+    }
+  } else {
+    throw new SplitStreamError(
+      `${what} was expected to be a string or bytes but the contract returned ${typeof native}`,
+    );
+  }
+  const trimmed = text.trim();
+  if (trimmed === '') {
+    throw new SplitStreamError(`${what} returned an empty string`);
+  }
+  return trimmed;
+}
+
 /** Decodes an `Option<Bytes>`/`Bytes`/`String` root into lowercase hex, or null. */
 export function scValToHexOrNull(value: xdr.ScVal, what: string): string | null {
   const native = nativeOrThrow(value, what);

@@ -1,17 +1,20 @@
 import { readFileSync } from 'node:fs';
 
-import { truncateAddress } from '@splitstream/sdk';
-import { describe, expect, it } from 'vitest';
+import { truncateAddress, type SplitStreamClient } from '@splitstream/sdk';
+import { Networks } from '@stellar/stellar-sdk';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { mapWithConcurrency } from '../src/commands/report.js';
+import { mapWithConcurrency, runReport } from '../src/commands/report.js';
 import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
 import {
   ADDRESS_A,
   ADDRESS_B,
   ADDRESS_C,
   ROWS,
+  TOKEN_ID,
   VAULT_ID,
   buildManifest,
+  fixtureRoot,
   writeManifestFile,
 } from './fixtures.js';
 
@@ -186,5 +189,81 @@ describe('mapWithConcurrency', () => {
     });
     expect(peak).toBeLessThanOrEqual(3);
     await expect(mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
+  });
+});
+
+describe('runReport', () => {
+  const spies: ReturnType<typeof vi.spyOn>[] = [];
+
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  function fakeReportClient(overrides: Record<string, unknown> = {}): SplitStreamClient {
+    return {
+      getTokenDecimals: async () => 7,
+      getTokenSymbol: async () => 'USDC',
+      getCycleInfo: async (cycleId: number) => ({
+        cycleId,
+        root: fixtureRoot(),
+        totalAmount: 100_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      }),
+      hasClaimed: async (_cycleId: number, address: string) => address === ADDRESS_A,
+      ...overrides,
+    } as unknown as SplitStreamClient;
+  }
+
+  it('threads the token symbol from getTokenSymbol into the rendered report', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      { client: fakeReportClient() },
+    );
+
+    expect(result.path).toBeNull();
+    expect(result.content).toContain('- **Pool funded:** 10 USDC');
+    expect(result.content).toContain('- **Allocated:** 10 USDC');
+    expect(result.content).toContain('- **Claimed so far:** 5 USDC (1/3 contributors)');
+  });
+
+  it('falls back to "tokens" when getTokenSymbol fails', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      {
+        client: fakeReportClient({
+          getTokenSymbol: async () => {
+            throw new Error('symbol not implemented');
+          },
+        }),
+      },
+    );
+
+    expect(result.content).toContain('- **Pool funded:** 10 tokens');
+    expect(result.content).toContain('- **Allocated:** 10 tokens');
   });
 });

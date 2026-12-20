@@ -67,6 +67,7 @@ Reads are read-only simulations. They need no funded account.
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
+| `getTokenSymbol()` | Symbol read from the token contract (e.g. `USDC`) |
 | `getReserveBalance()` | The vault's total token balance, including credited and vesting liabilities |
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |

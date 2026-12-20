@@ -23,6 +23,23 @@ export interface ReportFlags {
   token?: string;
 }
 
+/** Injectable pieces of the report flow, so the command is testable end to end. */
+export interface ReportDependencies {
+  /**
+   * Test seam: an already-constructed client, so the flow can be exercised
+   * without dialing Soroban RPC. Production callers leave this unset.
+   */
+  client?: SplitStreamClient;
+}
+
+async function readTokenSymbolOptional(client: SplitStreamClient): Promise<string | undefined> {
+  try {
+    return await client.getTokenSymbol();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Runs `fn` over `items` with a bounded number of in-flight promises. */
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -57,7 +74,10 @@ function parseCycleId(value: string | undefined): number {
   return parsed;
 }
 
-export async function runReport(flags: ReportFlags): Promise<{ path: string | null; content: string }> {
+export async function runReport(
+  flags: ReportFlags,
+  deps: ReportDependencies = {},
+): Promise<{ path: string | null; content: string }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
@@ -75,7 +95,7 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
     ...(flags.ref ? { gitRef: flags.ref } : {}),
   });
 
-  const client = new SplitStreamClient(chain);
+  const client = deps.client ?? new SplitStreamClient(chain);
   const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
   if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
     throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
@@ -89,7 +109,11 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
   );
 
   // Token decimals are a property of the token contract, never the manifest.
-  const tokenDecimals = await client.getTokenDecimals();
+  // Token symbol is best-effort: non-standard tokens fall back to "tokens".
+  const [tokenDecimals, tokenSymbol] = await Promise.all([
+    client.getTokenDecimals(),
+    readTokenSymbolOptional(client),
+  ]);
 
   // Compare the manifest with the chain. A report built from a stale manifest
   // looks authoritative but describes allocations that cannot be claimed.
@@ -134,6 +158,7 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
     manifest: loaded.manifest,
     entries,
     tokenDecimals,
+    ...(tokenSymbol === undefined ? {} : { tokenSymbol }),
     vaultContractId: chain.vaultContractId,
     network: networkLabel(chain.networkPassphrase),
     generatedAt: new Date(),

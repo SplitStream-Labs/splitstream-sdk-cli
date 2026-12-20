@@ -26,6 +26,7 @@ import {
   scValToBigInt,
   scValToBool,
   scValToNativeValue,
+  scValToString,
   u64ToScVal,
   xdr,
 } from './xdr.js';
@@ -44,10 +45,11 @@ export const VAULT_METHODS = {
   claimVested: 'claim_vested',
 } as const;
 
-/** SEP-41 token entrypoint names used by the status command. */
+/** SEP-41 token entrypoint names used by the status and report commands. */
 export const TOKEN_METHODS = {
   balance: 'balance',
   decimals: 'decimals',
+  symbol: 'symbol',
 } as const;
 
 /** Options for {@link SplitStreamClient}. Network identity is never defaulted. */
@@ -275,6 +277,17 @@ export class SplitStreamClient {
       throw new SplitStreamError(`token contract reported an out-of-range decimals value: ${decimals}`);
     }
     return Number(decimals);
+  }
+
+  /** Symbol of the payout token (e.g. `USDC`), read from the token contract. */
+  async getTokenSymbol(): Promise<string> {
+    const retval = await this.simulateRead(
+      this.token,
+      TOKEN_METHODS.symbol,
+      [],
+      'token symbol',
+    );
+    return scValToString(retval, 'token.symbol');
   }
 
   /**

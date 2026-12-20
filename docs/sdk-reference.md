@@ -54,6 +54,7 @@ funded account.
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
+| `getTokenSymbol()` | Symbol read from the token contract (e.g. `USDC`) |
 | `getReserveBalance()` | The vault's total token balance, including liabilities |
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
@@ -222,7 +223,7 @@ The byte helpers work on `Uint8Array` (never Node's `Buffer`):
 
 The XDR helpers keep the rest of the package out of the XDR classes:
 `addressToScVal`, `u32ToScVal`, `u64ToScVal`, `i128ToScVal`, `bytesToScVal`, `proofToScVal`,
-`scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToHexOrNull`,
+`scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToString`, `scValToHexOrNull`,
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` rejects a sibling hash
 that is not a full 32 bytes locally, rather than letting the contract reject it.
 

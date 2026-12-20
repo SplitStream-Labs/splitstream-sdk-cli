@@ -41,6 +41,7 @@ const INFO_3: CycleInfo = {
 function fakeClient(overrides: Record<string, unknown> = {}): SplitStreamClient {
   return {
     getTokenDecimals: async () => 7,
+    getTokenSymbol: async () => 'SPLIT',
     getReserveBalance: async () => 5_000_000_000n,
     getTotalCredited: async () => 12_345_678n,
     getVestingReserved: async () => 9_000_000n,
@@ -94,6 +95,7 @@ describe('collectStatus', () => {
 
     expect(result.network).toBe('testnet');
     expect(result.tokenDecimals).toBe(7);
+    expect(result.tokenSymbol).toBe('SPLIT');
     expect(result.reserveBalance).toBe(5_000_000_000n);
     expect(result.availableFunds).toBe(4_978_654_322n);
     expect(result.totalCredited).toBe(12_345_678n);
@@ -171,6 +173,16 @@ describe('collectStatus', () => {
     expect(result.manifest).toBeNull();
     expect(result.manifestError).toMatch(/entries must be an array/);
   });
+
+  it('falls back to null tokenSymbol when getTokenSymbol fails', async () => {
+    const client = fakeClient({
+      getTokenSymbol: async () => {
+        throw new Error('symbol not supported');
+      },
+    });
+    const result = await collectStatus(client, { cycle: '3', repo: manifestDirectory([]) }, META);
+    expect(result.tokenSymbol).toBeNull();
+  });
 });
 
 describe('serializeStatus', () => {
@@ -181,6 +193,7 @@ describe('serializeStatus', () => {
       META,
     );
     const parsed = JSON.parse(serializeStatus(result)) as Record<string, unknown>;
+    expect(parsed.tokenSymbol).toBe('SPLIT');
     expect(parsed.reserveBalance).toBe('5000000000');
     expect(parsed.availableFunds).toBe('4978654322');
     expect(parsed.totalCredited).toBe('12345678');
