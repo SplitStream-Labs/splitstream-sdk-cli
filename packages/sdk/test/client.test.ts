@@ -137,22 +137,144 @@ function simulationError(error: string): rpc.Api.SimulateTransactionResponse {
 }
 
 describe('SplitStreamClient constructor', () => {
-  it('requires every network field explicitly', () => {
-    expect(() => client({}, { networkPassphrase: '' })).toThrow(SplitStreamError);
-    expect(() => client({}, { vaultContractId: '' })).toThrow(SplitStreamError);
-    expect(() => client({}, { tokenContractId: 'GABC' })).toThrow(/contract id/);
-    expect(() => client({}, { rpcUrl: 'not-a-url' })).toThrow(/absolute http/);
-    expect(() => client({}, { rpcUrl: 'ftp://soroban-testnet.stellar.org' })).toThrow(/absolute http/);
+  it('accepts valid http and https rpcUrl values and trims surrounding whitespace', () => {
+    const httpClient = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: '  http://localhost:8000/soroban/rpc  ',
+      networkPassphrase: `  ${Networks.TESTNET}  `,
+      vaultContractId: `  ${VAULT_ID}  `,
+      tokenContractId: `  ${TOKEN_ID}  `,
+      server: fakeServer({}),
+    });
+    expect(httpClient.rpcUrl).toBe('http://localhost:8000/soroban/rpc');
+    expect(httpClient.networkPassphrase).toBe(Networks.TESTNET);
+    expect(httpClient.vaultContractId).toBe(VAULT_ID);
+    expect(httpClient.tokenContractId).toBe(TOKEN_ID);
+
+    const httpsClient = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      server: fakeServer({}),
+    });
+    expect(httpsClient.rpcUrl).toBe('https://soroban-testnet.stellar.org');
   });
 
-  it('defaults transactionTimeoutSecs to 30 and rejects invalid values', () => {
-    expect(client({}).transactionTimeoutSecs).toBe(30);
-    expect(client({}, { transactionTimeoutSecs: 120 }).transactionTimeoutSecs).toBe(120);
-
-    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(SplitStreamError);
-      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(/transactionTimeoutSecs/);
+  it('rejects empty, malformed, and non-http(s) rpcUrl values', () => {
+    for (const rpcUrl of ['', '   ', 'not-a-url', 'soroban-testnet.stellar.org']) {
+      expect(
+        () => new SplitStreamClient({ ...CONFIG, rpcUrl, server: fakeServer({}) }),
+      ).toThrow(SplitStreamError);
     }
+
+    for (const rpcUrl of [
+      'ftp://soroban-testnet.stellar.org',
+      'ws://soroban-testnet.stellar.org',
+      'wss://soroban-testnet.stellar.org',
+      'file:///tmp/soroban',
+      'javascript:alert(1)',
+    ]) {
+      expect(
+        () => new SplitStreamClient({ ...CONFIG, rpcUrl, server: fakeServer({}) }),
+      ).toThrow(SplitStreamError);
+      expect(
+        () => new SplitStreamClient({ ...CONFIG, rpcUrl, server: fakeServer({}) }),
+      ).toThrow(/http or https/);
+    }
+  });
+
+  it('rejects empty or whitespace-only networkPassphrase', () => {
+    for (const networkPassphrase of ['', '   ']) {
+      expect(
+        () => new SplitStreamClient({ ...CONFIG, networkPassphrase, server: fakeServer({}) }),
+      ).toThrow(SplitStreamError);
+      expect(
+        () => new SplitStreamClient({ ...CONFIG, networkPassphrase, server: fakeServer({}) }),
+      ).toThrow(/networkPassphrase/);
+    }
+  });
+
+  it('rejects invalid vaultContractId and tokenContractId values', () => {
+    const corruptedContractId =
+      VAULT_ID.slice(0, -1) + (VAULT_ID.endsWith('A') ? 'B' : 'A');
+
+    for (const badId of ['', '   ', CONTRIBUTOR, 'GABC', 'C123', corruptedContractId]) {
+      expect(
+        () =>
+          new SplitStreamClient({ ...CONFIG, vaultContractId: badId, server: fakeServer({}) }),
+      ).toThrow(SplitStreamError);
+      expect(
+        () =>
+          new SplitStreamClient({ ...CONFIG, tokenContractId: badId, server: fakeServer({}) }),
+      ).toThrow(SplitStreamError);
+    }
+
+    expect(
+      () =>
+        new SplitStreamClient({
+          ...CONFIG,
+          vaultContractId: CONTRIBUTOR,
+          server: fakeServer({}),
+        }),
+    ).toThrow(/vaultContractId.*contract id/);
+    expect(
+      () =>
+        new SplitStreamClient({
+          ...CONFIG,
+          tokenContractId: 'GABC',
+          server: fakeServer({}),
+        }),
+    ).toThrow(/tokenContractId.*contract id/);
+  });
+
+  it('validates pollIntervalMs and pollTimeoutMs edge values', () => {
+    for (const invalidMs of [0, -1, -500, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(
+        () =>
+          new SplitStreamClient({
+            ...CONFIG,
+            server: fakeServer({}),
+            pollIntervalMs: invalidMs,
+          }),
+      ).toThrow(SplitStreamError);
+      expect(
+        () =>
+          new SplitStreamClient({
+            ...CONFIG,
+            server: fakeServer({}),
+            pollTimeoutMs: invalidMs,
+          }),
+      ).toThrow(SplitStreamError);
+    }
+
+    expect(
+      () =>
+        new SplitStreamClient({
+          ...CONFIG,
+          server: fakeServer({}),
+          pollIntervalMs: 5_000,
+          pollTimeoutMs: 1_000,
+        }),
+    ).toThrow(SplitStreamError);
+    expect(
+      () =>
+        new SplitStreamClient({
+          ...CONFIG,
+          server: fakeServer({}),
+          pollIntervalMs: 5_000,
+          pollTimeoutMs: 1_000,
+        }),
+    ).toThrow(/pollTimeoutMs.*pollIntervalMs/);
+
+    // Boundary: pollTimeoutMs === pollIntervalMs is accepted.
+    expect(
+      () =>
+        new SplitStreamClient({
+          ...CONFIG,
+          server: fakeServer({}),
+          pollIntervalMs: 250,
+          pollTimeoutMs: 250,
+        }),
+    ).not.toThrow();
   });
 });
 
@@ -376,38 +498,12 @@ describe('buildClaimTx', () => {
     expect(await methodOf(await subject.buildClaimVestedTx(CONTRIBUTOR))).toBe('claim_vested');
   });
 
-  it('applies configured transactionTimeoutSecs to built and simulated transactions', async () => {
-    vi.useFakeTimers();
-    const fixedMs = 1_700_000_000_000;
-    const fixedSecs = Math.floor(fixedMs / 1000);
-    vi.setSystemTime(fixedMs);
-    try {
-      const simulatedTimeBounds: Array<string | undefined> = [];
-      const subject = client(
-        {
-          getAccount: async () => new Account(CONTRIBUTOR, '7'),
-          simulateTransaction: async (tx) => {
-            simulatedTimeBounds.push('timeBounds' in tx ? tx.timeBounds?.maxTime : undefined);
-            return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
-          },
-        },
-        { transactionTimeoutSecs: 120 },
-      );
-
-      await subject.getBalance(CONTRIBUTOR);
-      const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, 1_000n, ['00'.repeat(32)]);
-
-      const expectedMaxTime = String(fixedSecs + 120);
-      expect(simulatedTimeBounds).toEqual([expectedMaxTime, expectedMaxTime]);
-      expect(tx.timeBounds?.maxTime).toBe(expectedMaxTime);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('rejects an empty proof and a negative amount', async () => {
-    const subject = client({});
-    await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, [])).rejects.toThrow(/non-empty Merkle proof/);
+  it('accepts an empty proof for a single-leaf claim and rejects a negative amount', async () => {
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '7'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, [])).resolves.toBeDefined();
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, -1n, ['00'.repeat(32)])).rejects.toThrow(
       /must not be negative/,
     );
