@@ -73,6 +73,12 @@ export interface SplitStreamClientOptions {
   pollTimeoutMs?: number;
   /** Transaction validity window in seconds for built transactions. Default 30s. */
   transactionTimeoutSecs?: number;
+  /**
+   * Verify `networkPassphrase` against the RPC server's `getNetwork()` before
+   * the first chain call. Default `true`. Set to `false` for tests or custom
+   * endpoints that do not expose `getNetwork()`.
+   */
+  verifyNetwork?: boolean;
 }
 
 /** Result of {@link SplitStreamClient.submitSigned}. */
@@ -148,6 +154,8 @@ export class SplitStreamClient {
   private readonly token: Contract;
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
+  private readonly shouldVerifyNetwork: boolean;
+  private networkVerified: Promise<void> | null = null;
   /** All-zero account used as the source for read-only simulations. */
   private readonly simulationSource: string;
 
@@ -163,7 +171,56 @@ export class SplitStreamClient {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
     this.transactionTimeoutSecs = requireTransactionTimeoutSecs(options.transactionTimeoutSecs);
+    this.shouldVerifyNetwork = options.verifyNetwork ?? true;
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+  }
+
+  // ------------------------------------------------------------- preflight
+
+  /**
+   * Queries `getNetwork()` on the configured RPC endpoint and asserts that its
+   * network passphrase matches `this.networkPassphrase`.
+   *
+   * @throws {SplitStreamError} if the RPC call fails or the passphrases differ
+   */
+  async verifyNetwork(): Promise<void> {
+    let network: rpc.Api.GetNetworkResponse;
+    try {
+      network = await this.server.getNetwork();
+    } catch (error) {
+      throw toSplitStreamError(error, `verifying RPC network passphrase at ${this.rpcUrl}`);
+    }
+
+    const remotePassphrase =
+      typeof network?.passphrase === 'string' ? network.passphrase.trim() : '';
+    if (remotePassphrase === '') {
+      throw new SplitStreamError(
+        `RPC endpoint ${this.rpcUrl} did not report a network passphrase from getNetwork()`,
+      );
+    }
+
+    if (remotePassphrase !== this.networkPassphrase) {
+      throw new SplitStreamError(
+        `network passphrase mismatch: configured "${this.networkPassphrase}", ` +
+          `but RPC endpoint ${this.rpcUrl} reported "${remotePassphrase}". ` +
+          'Check SPLITSTREAM_NETWORK_PASSPHRASE and SPLITSTREAM_RPC_URL ' +
+          '(or skip this check with verifyNetwork: false / --skip-network-check).',
+      );
+    }
+  }
+
+  private ensureNetworkVerified(): Promise<void> {
+    if (!this.shouldVerifyNetwork) return Promise.resolve();
+    if (!this.networkVerified) {
+      const check = this.verifyNetwork().catch((error: unknown) => {
+        if (this.networkVerified === check) {
+          this.networkVerified = null;
+        }
+        throw error;
+      });
+      this.networkVerified = check;
+    }
+    return this.networkVerified;
   }
 
   // ---------------------------------------------------------------- reads
@@ -178,6 +235,8 @@ export class SplitStreamClient {
     params: readonly xdr.ScVal[],
     what: string,
   ): Promise<xdr.ScVal> {
+    await this.ensureNetworkVerified();
+
     const source = new Account(this.simulationSource, '0');
     const raw = new TransactionBuilder(source, {
       fee: BASE_FEE,
@@ -350,6 +409,8 @@ export class SplitStreamClient {
     params: readonly xdr.ScVal[],
     what: string,
   ): Promise<Transaction> {
+    await this.ensureNetworkVerified();
+
     let account: Account;
     try {
       account = await this.server.getAccount(source);
@@ -450,6 +511,8 @@ export class SplitStreamClient {
         details: detail,
       });
     }
+
+    await this.ensureNetworkVerified();
 
     const sent = await this.sendWithRetry(transaction);
     const hash = sent.hash;

@@ -34,6 +34,7 @@ export interface StatusFlags {
   repo?: string;
   ref?: string;
   json?: boolean;
+  skipNetworkCheck?: boolean;
   verbose?: boolean;
 }
 
@@ -426,16 +427,35 @@ export function registerStatusCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: StatusFlags & Record<string, string | undefined>) => {
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
+    .action(async (options: StatusFlags & Record<string, string | boolean | undefined>) => {
+      const rpcUrlOverride =
+        typeof options.rpcUrl === 'string'
+          ? options.rpcUrl
+          : typeof options['rpc-url'] === 'string'
+            ? options['rpc-url']
+            : undefined;
+      const passphraseOverride =
+        typeof options.networkPassphrase === 'string'
+          ? options.networkPassphrase
+          : typeof options['network-passphrase'] === 'string'
+            ? options['network-passphrase']
+            : undefined;
+      const vaultOverride = typeof options.vault === 'string' ? options.vault : undefined;
+      const tokenOverride = typeof options.token === 'string' ? options.token : undefined;
       const config = loadConfig({
         verbose: options.verbose === true,
-        ...(options['rpc-url'] ? { rpcUrl: options['rpc-url'] } : {}),
-        ...(options['network-passphrase'] ? { networkPassphrase: options['network-passphrase'] } : {}),
-        ...(options.vault ? { vaultContractId: options.vault } : {}),
-        ...(options.token ? { tokenContractId: options.token } : {}),
+        ...(rpcUrlOverride ? { rpcUrl: rpcUrlOverride } : {}),
+        ...(passphraseOverride ? { networkPassphrase: passphraseOverride } : {}),
+        ...(vaultOverride ? { vaultContractId: vaultOverride } : {}),
+        ...(tokenOverride ? { tokenContractId: tokenOverride } : {}),
+        ...(options.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
       });
       const chain = requireChainConfig(config);
-      const client = new SplitStreamClient(chain);
+      const client = new SplitStreamClient({
+        ...chain,
+        verifyNetwork: !config.skipNetworkCheck,
+      });
 
       const result = await collectStatus(client, options, {
         network: networkLabel(chain.networkPassphrase),

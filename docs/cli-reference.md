@@ -83,6 +83,7 @@ liabilities, and shows `get_available_funds` (the sweepable surplus).
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 Cycle ranges are anchored on the highest cycle id that has a manifest in
 `manifests/`, so discovering recent cycles needs no extra contract call. A
@@ -109,6 +110,7 @@ transactions.
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 `--wallet` accepts only `local` or `hardware`. Without it you are prompted.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
@@ -135,6 +137,7 @@ Generates the per-cycle markdown transparency report.
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.

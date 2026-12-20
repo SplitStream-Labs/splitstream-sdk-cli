@@ -30,6 +30,7 @@ function clearChainEnv(): void {
     'SPLITSTREAM_VAULT_CONTRACT_ID',
     'SPLITSTREAM_TOKEN_CONTRACT_ID',
     'SPLITSTREAM_DEV_SECRET_KEY',
+    'SPLITSTREAM_SKIP_NETWORK_CHECK',
     'SPLITSTREAM_CONFIG',
     'GITHUB_TOKEN',
   ]) {
@@ -77,6 +78,31 @@ describe('loadConfig precedence', () => {
     const path = configFile({ rpcUrl: 'https://from-env-file.example' });
     vi.stubEnv('SPLITSTREAM_CONFIG', path);
     expect(loadConfig().rpcUrl).toBe('https://from-env-file.example');
+  });
+
+  it('resolves skipNetworkCheck with flag > env > config file precedence', () => {
+    clearChainEnv();
+    expect(loadConfig().skipNetworkCheck).toBe(false);
+
+    const path = configFile({ skipNetworkCheck: true });
+    expect(loadConfig({ configPath: path }).skipNetworkCheck).toBe(true);
+
+    vi.stubEnv('SPLITSTREAM_SKIP_NETWORK_CHECK', 'false');
+    expect(loadConfig({ configPath: path }).skipNetworkCheck).toBe(false);
+
+    vi.stubEnv('SPLITSTREAM_SKIP_NETWORK_CHECK', '1');
+    expect(loadConfig({ configPath: path }).skipNetworkCheck).toBe(true);
+    expect(loadConfig({ configPath: path, skipNetworkCheck: false }).skipNetworkCheck).toBe(false);
+  });
+
+  it('rejects non-boolean skipNetworkCheck values in env or config file', () => {
+    clearChainEnv();
+    vi.stubEnv('SPLITSTREAM_SKIP_NETWORK_CHECK', 'maybe');
+    expect(() => loadConfig()).toThrow(ConfigError);
+
+    clearChainEnv();
+    const path = configFile({ skipNetworkCheck: 'yes' });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
   });
 });
 

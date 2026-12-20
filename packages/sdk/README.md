@@ -52,6 +52,7 @@ const { hash, status } = await client.submitSigned(signedXdr);
 | `pollIntervalMs` | no | Poll interval while awaiting a submission; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
 | `transactionTimeoutSecs` | no | Transaction validity window in seconds for built transactions; positive integer, default `30` |
+| `verifyNetwork` | no | Verify `networkPassphrase` against RPC `getNetwork()` before the first chain call; default `true` |
 
 A missing or malformed value throws `SplitStreamError` at construction, so a misconfigured client fails immediately rather than at the first call.
 
@@ -72,6 +73,7 @@ Reads are read-only simulations. They need no funded account.
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above both liabilities — the most a sweep can move |
+| `verifyNetwork()` | Queries `getNetwork()` and throws if the RPC passphrase differs from `networkPassphrase` |
 
 Cycle ids are `u64` on-chain and the client encodes them that way. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
 

@@ -36,6 +36,7 @@ const client = new SplitStreamClient({
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
 | `transactionTimeoutSecs` | no | Transaction validity window (seconds) passed to `TransactionBuilder.setTimeout`; must be a positive integer; default `30` |
+| `verifyNetwork` | no | Verify `networkPassphrase` against the RPC server's `getNetwork()` before the first chain call; default `true` |
 
 The constructor validates all four required values up front and throws
 `SplitStreamError` when one is missing or malformed, so a misconfigured client
@@ -59,6 +60,7 @@ funded account.
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above liabilities — the most `execute_sweep` can move |
+| `verifyNetwork()` | Queries `getNetwork()` and throws if the RPC passphrase differs from `networkPassphrase` |
 
 `CycleInfo` mirrors the on-chain record: `root`, `totalAmount`, `postedAt`,
 `claimsStarted`, `replaced` and the derived `claimsOpenAt` (`postedAt +

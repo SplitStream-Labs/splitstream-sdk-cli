@@ -21,6 +21,7 @@ export interface ReportFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  skipNetworkCheck?: boolean;
 }
 
 /** Injectable pieces of the report flow, so the command is testable end to end. */
@@ -84,6 +85,7 @@ export async function runReport(
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
     ...(flags.token ? { tokenContractId: flags.token } : {}),
+    ...(flags.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
   });
   const chain = requireChainConfig(config);
   const cycleId = parseCycleId(flags.cycle);
@@ -95,7 +97,12 @@ export async function runReport(
     ...(flags.ref ? { gitRef: flags.ref } : {}),
   });
 
-  const client = deps.client ?? new SplitStreamClient(chain);
+  const client =
+    deps.client ??
+    new SplitStreamClient({
+      ...chain,
+      verifyNetwork: !config.skipNetworkCheck,
+    });
   const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
   if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
     throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
@@ -192,6 +199,7 @@ export function registerReportCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
     .action(async (options: ReportFlags) => {
       const result = await runReport(options);
       if (result.path === null) {

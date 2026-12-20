@@ -29,6 +29,8 @@ export interface CliConfig {
   githubToken?: string;
   /** Path of the config file that was loaded, when one was. */
   configPath?: string;
+  /** Skip checking SPLITSTREAM_NETWORK_PASSPHRASE against RPC `getNetwork()`. */
+  skipNetworkCheck: boolean;
   verbose: boolean;
 }
 
@@ -39,6 +41,7 @@ export interface CliConfigOverrides {
   vaultContractId?: string;
   tokenContractId?: string;
   configPath?: string;
+  skipNetworkCheck?: boolean;
   verbose?: boolean;
 }
 
@@ -59,6 +62,7 @@ interface ConfigFile {
   vaultContractId?: unknown;
   tokenContractId?: unknown;
   githubToken?: unknown;
+  skipNetworkCheck?: unknown;
   [key: string]: unknown;
 }
 
@@ -131,6 +135,24 @@ function fileValue(values: ConfigFile, key: keyof ConfigFile): string | undefine
   return value.trim() === '' ? undefined : value.trim();
 }
 
+function fileBooleanValue(values: ConfigFile, key: keyof ConfigFile): boolean | undefined {
+  const value = values[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') {
+    throw new ConfigError(`config file field "${String(key)}" must be a boolean`);
+  }
+  return value;
+}
+
+function envBooleanValue(name: string): boolean | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === '1' || normalized === 'true') return true;
+  if (normalized === '0' || normalized === 'false') return false;
+  throw new ConfigError(`${name} must be "true", "false", "1", or "0", received "${raw.trim()}"`);
+}
+
 /**
  * Loads configuration in precedence order: CLI flags, then environment
  * variables, then the config file. `.env` is loaded first for local dev.
@@ -140,7 +162,16 @@ export function loadConfig(overrides: CliConfigOverrides = {}): CliConfig {
 
   const { values, path } = readConfigFile(overrides.configPath);
 
-  const config: CliConfig = { verbose: overrides.verbose === true };
+  const skipNetworkCheck =
+    overrides.skipNetworkCheck ??
+    envBooleanValue('SPLITSTREAM_SKIP_NETWORK_CHECK') ??
+    fileBooleanValue(values, 'skipNetworkCheck') ??
+    false;
+
+  const config: CliConfig = {
+    skipNetworkCheck,
+    verbose: overrides.verbose === true,
+  };
 
   const rpcUrl = firstDefined(overrides.rpcUrl, process.env.SPLITSTREAM_RPC_URL, fileValue(values, 'rpcUrl'));
   if (rpcUrl) config.rpcUrl = rpcUrl;
