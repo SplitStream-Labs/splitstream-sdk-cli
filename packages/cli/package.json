@@ -3,6 +3,13 @@
   "version": "0.2.0",
   "description": "Terminal cockpit for simulating, checking, and claiming SplitStream payouts.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SplitStream-Labs/splitstream-sdk-cli.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/SplitStream-Labs/splitstream-sdk-cli#readme",
+  "bugs": "https://github.com/SplitStream-Labs/splitstream-sdk-cli/issues",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -12,12 +19,14 @@
   },
   "main": "./dist/index.js",
   "files": [
-    "dist"
+    "dist/**/*.js",
+    "dist/**/*.d.ts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
     "clean": "rm -rf dist"
   },
   "dependencies": {

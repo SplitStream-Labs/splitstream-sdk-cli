@@ -1,5 +1,7 @@
 import inquirer from 'inquirer';
+import { Networks } from '@stellar/stellar-sdk';
 
+import { isMainnet } from './config.js';
 import type { WalletKind } from './wallet.js';
 
 /**
@@ -19,6 +21,8 @@ function requireInteractive(requiredFlags: string): void {
 /** Asks which signing method to use. */
 export async function promptWalletKind(defaultKind: WalletKind = 'local'): Promise<WalletKind> {
   requireInteractive('--wallet local or --wallet hardware');
+export async function promptWalletKind(networkPassphrase: string = Networks.TESTNET): Promise<WalletKind> {
+  const defaultKind: WalletKind = isMainnet(networkPassphrase) ? 'hardware' : 'local';
   const answer = await inquirer.prompt<{ wallet: WalletKind }>([
     {
       type: 'select',
