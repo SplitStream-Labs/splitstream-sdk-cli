@@ -24,8 +24,6 @@ export interface CliConfig {
   networkPassphrase?: string;
   vaultContractId?: string;
   tokenContractId?: string;
-  /** Testnet-only signing key. Env var only - never accepted from a file or flag. */
-  devSecretKey?: string;
   githubToken?: string;
   /** Path of the config file that was loaded, when one was. */
   configPath?: string;
@@ -184,16 +182,18 @@ export function loadConfig(overrides: CliConfigOverrides = {}): CliConfig {
   );
   if (tokenContractId) config.tokenContractId = tokenContractId;
 
-  // The dev key is deliberately env-only: see SECURITY.md.
-  const devSecretKey = firstDefined(process.env.SPLITSTREAM_DEV_SECRET_KEY);
-  if (devSecretKey) config.devSecretKey = devSecretKey;
-
   const githubToken = firstDefined(process.env.GITHUB_TOKEN, fileValue(values, 'githubToken'));
   if (githubToken) config.githubToken = githubToken;
 
   if (path) config.configPath = path;
 
   return config;
+}
+
+/** Loads the testnet signing key only for claim/signing flows. Env-var only. */
+export function loadDevSecretKey(): string | undefined {
+  loadDotenv({ quiet: true });
+  return firstDefined(process.env.SPLITSTREAM_DEV_SECRET_KEY);
 }
 
 /**
