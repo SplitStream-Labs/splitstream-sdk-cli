@@ -291,7 +291,7 @@ export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}):
     );
   }
 
-  const walletKind = requestedWallet ?? (await promptWalletKind('local'));
+  const walletKind = requestedWallet ?? (await promptWalletKind(chain.networkPassphrase));
 
   const proceed =
     flags.yes === true ||
