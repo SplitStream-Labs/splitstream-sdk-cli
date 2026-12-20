@@ -2,6 +2,10 @@ import { Account, Asset, BASE_FEE, Networks, Operation, TransactionBuilder } fro
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runClaim, resolveClaimant, type ClaimFlags } from '../src/commands/claim.js';
+import { buildClaimProof, bytesToHex, computeMerkleRoot, parseManifest } from '@splitstream/sdk';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ADDRESS_A,
   ADDRESS_STRANGER,
@@ -160,6 +164,65 @@ describe('runClaim', () => {
     expect(output()).toContain('withdraw');
   });
 
+  it('accepts a single-leaf manifest claim path with an empty proof', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const singleRow = [{ github: 'ada', stellar: ADDRESS_A, issuesClosed: 1, amount: 100_000_000n }] as const;
+    const root = bytesToHex(computeMerkleRoot(singleRow.map((row) => ({ stellar: row.stellar, amount: row.amount }))));
+    const directory = mkdtempSync(join(tmpdir(), 'splitstream-cli-single-'));
+    const manifest = join(directory, 'cycle-9.json');
+    writeFileSync(
+      manifest,
+      JSON.stringify({
+        cycleId: 9,
+        generatedAt: '2026-09-01T00:00:00.000Z',
+        poolAmount: '100000000',
+        totalIssuesClosed: 1,
+        entries: [{ github: 'ada', stellar: ADDRESS_A, issuesClosed: 1, amount: '100000000' }],
+        dustRemainder: '0',
+        merkleRoot: root,
+      }, null, 2),
+      'utf8',
+    );
+    const proof = buildClaimProof(parseManifest(JSON.parse(readFileSync(manifest, 'utf8'))), ADDRESS_A);
+    expect(proof.proof).toEqual([]);
+
+    const built: string[] = [];
+    const submitted: string[] = [];
+    const client = {
+      getTokenDecimals: async () => 7,
+      getCycleInfo: async () => ({
+        cycleId: 9,
+        root,
+        totalAmount: 100_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      }),
+      hasClaimed: async () => false,
+      buildClaimTx: async (_contributor: string, _cycleId: number, _amount: bigint, p: readonly string[]) => {
+        expect(p).toEqual([]);
+        built.push('credit_claim');
+        return dummyTransaction(ADDRESS_A);
+      },
+      buildWithdrawTx: async () => {
+        built.push('withdraw');
+        return dummyTransaction(ADDRESS_A);
+      },
+      submitSigned: async (signedXdr: string) => {
+        submitted.push(signedXdr);
+        return { hash: HASH, status: 'SUCCESS' as const };
+      },
+    };
+
+    const output = captureStdout();
+    await runClaim(baseFlags(manifest, { cycle: '9' }), { client: client as never, confirm: async () => false });
+
+    expect(built).toEqual(['credit_claim']);
+    expect(submitted).toHaveLength(1);
+    expect(output()).toContain('Claim cycle 9');
+  });
+
   it('stops after credit_claim when --no-withdraw is passed', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });
@@ -273,6 +336,16 @@ describe('runClaim', () => {
     await expect(
       runClaim(baseFlags(manifest, { wallet: 'metamask' }), { client }),
     ).rejects.toThrow(/"local" or "hardware"/);
+  });
+
+  it('rejects an invalid Ledger derivation path', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client } = fakeClient();
+
+    await expect(
+      runClaim(baseFlags(manifest, { derivationPath: '44/148/0' }), { client }),
+    ).rejects.toThrow(/apostrophe-hardened components/);
   });
 
   it('does not submit anything when the user declines the confirmation', async () => {
