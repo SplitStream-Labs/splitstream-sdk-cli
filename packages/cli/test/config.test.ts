@@ -11,6 +11,7 @@ import {
   explorerTxUrl,
   isMainnet,
   loadConfig,
+  loadDevSecretKey,
   networkLabel,
   requireChainConfig,
 } from '../src/config.js';
@@ -106,7 +107,22 @@ describe('loadConfig precedence', () => {
 });
 
 describe('signing keys are never read from a file', () => {
-  it.each(['devSecretKey', 'secretKey', 'stellarSecret'])(
+  it.each([
+    'devSecretKey',
+    'dev_secret_key',
+    'secretKey',
+    'secret_key',
+    'secret',
+    'seed',
+    'stellarSecret',
+    'privateKey',
+    'private_key',
+    'mnemonic',
+    'seedPhrase',
+    'seed_phrase',
+    'secretSeed',
+    'secret_seed',
+  ])(
     'rejects a config file containing %s',
     (key) => {
       clearChainEnv();
@@ -116,10 +132,29 @@ describe('signing keys are never read from a file', () => {
     },
   );
 
+  it.each([
+    ['PRIVATEKEY', 'private key'],
+    ['Private_Key', 'private key'],
+    ['MNEMONIC', 'mnemonic'],
+    ['SeedPhrase', 'seed phrase'],
+    ['SEED_PHRASE', 'seed phrase'],
+    ['SecretSeed', 'secret seed'],
+  ])('rejects case-insensitive secret key name %s (%s)', (key) => {
+    clearChainEnv();
+    const path = configFile({ [key]: SECRET_A });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+  });
+
   it('reads the local testnet key from the environment only', () => {
     clearChainEnv();
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
-    expect(loadConfig().devSecretKey).toBe(SECRET_A);
+    expect(loadConfig()).not.toHaveProperty('devSecretKey');
+  });
+
+  it('reads the local testnet key lazily from the environment only', () => {
+    clearChainEnv();
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    expect(loadDevSecretKey()).toBe(SECRET_A);
   });
 });
 
