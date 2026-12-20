@@ -28,6 +28,7 @@ export {
   findManifestEntry,
   isClaimWindowOpen,
   isValidContractId,
+  isValidRpcUrl,
   isValidStellarAddress,
   parseCycleInfo,
   parseManifest,

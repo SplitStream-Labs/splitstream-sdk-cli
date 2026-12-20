@@ -106,6 +106,38 @@ describe('requireChainConfig', () => {
     );
   });
 
+  it('rejects a malformed or non-http(s) RPC URL early with ConfigError', () => {
+    clearChainEnv();
+    for (const badUrl of [
+      'not-a-url',
+      '/relative/rpc',
+      'ftp://soroban-testnet.stellar.org',
+      'ws://localhost:8000',
+    ]) {
+      const config = loadConfig({
+        rpcUrl: badUrl,
+        networkPassphrase: Networks.TESTNET,
+        vaultContractId: VAULT_ID,
+        tokenContractId: TOKEN_ID,
+      });
+      expect(() => requireChainConfig(config)).toThrow(ConfigError);
+      expect(() => requireChainConfig(config)).toThrow(/SPLITSTREAM_RPC_URL.*absolute http/);
+    }
+  });
+
+  it('accepts both http and https RPC URLs', () => {
+    clearChainEnv();
+    const httpChain = requireChainConfig(
+      loadConfig({
+        rpcUrl: 'http://localhost:8000/soroban/rpc',
+        networkPassphrase: Networks.STANDALONE,
+        vaultContractId: VAULT_ID,
+        tokenContractId: TOKEN_ID,
+      }),
+    );
+    expect(httpChain.rpcUrl).toBe('http://localhost:8000/soroban/rpc');
+  });
+
   it('rejects a vault or token id that is not a contract', () => {
     clearChainEnv();
     const config = loadConfig({

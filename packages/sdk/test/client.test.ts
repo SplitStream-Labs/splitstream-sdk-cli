@@ -128,6 +128,7 @@ describe('SplitStreamClient constructor', () => {
     expect(() => client({}, { vaultContractId: '' })).toThrow(SplitStreamError);
     expect(() => client({}, { tokenContractId: 'GABC' })).toThrow(/contract id/);
     expect(() => client({}, { rpcUrl: 'not-a-url' })).toThrow(/absolute http/);
+    expect(() => client({}, { rpcUrl: 'ftp://soroban-testnet.stellar.org' })).toThrow(/absolute http/);
   });
 });
 

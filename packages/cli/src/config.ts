@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { isValidContractId } from '@splitstream/sdk';
+import { isValidContractId, isValidRpcUrl } from '@splitstream/sdk';
 import { Networks } from '@stellar/stellar-sdk';
 import { config as loadDotenv } from 'dotenv';
 
@@ -193,6 +193,12 @@ export function requireChainConfig(config: CliConfig): ChainConfig {
     throw new ConfigError(
       `this command needs the network configuration and it is not set: ${missing.join(', ')}.\n` +
         'Copy .env.example to .env and fill it in, or pass the values as flags.',
+    );
+  }
+
+  if (!isValidRpcUrl(config.rpcUrl as string)) {
+    throw new ConfigError(
+      `SPLITSTREAM_RPC_URL must be an absolute http(s) URL, received "${config.rpcUrl}"`,
     );
   }
 

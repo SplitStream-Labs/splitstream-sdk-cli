@@ -10,7 +10,13 @@ import {
 } from '@stellar/stellar-sdk';
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
-import { parseCycleInfo, parseVesting, type CycleInfo, type VestingInfo } from './types.js';
+import {
+  isValidRpcUrl,
+  parseCycleInfo,
+  parseVesting,
+  type CycleInfo,
+  type VestingInfo,
+} from './types.js';
 import {
   addressToScVal,
   findContractErrorCode,
@@ -100,14 +106,8 @@ function requireContractId(value: string | undefined, name: string): string {
 
 function requireRpcUrl(value: string | undefined): string {
   const trimmed = requireNonEmpty(value, 'rpcUrl');
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  if (!isValidRpcUrl(trimmed)) {
     throw new SplitStreamError(`rpcUrl must be an absolute http(s) URL, received "${trimmed}"`);
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new SplitStreamError(`rpcUrl must use http or https, received "${trimmed}"`);
   }
   return trimmed;
 }

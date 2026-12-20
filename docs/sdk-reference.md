@@ -155,7 +155,7 @@ The manifest's shape, the payout rule and the Merkle leaf/tree format are all
 owned by [splitstream-actions] — see its
 [Manifest reference][actions-manifest]. This package parses that format and
 reconstructs those proofs; it does not define them. `isValidStellarAddress`,
-`isValidContractId`, `parseVesting` and `findManifestEntry` are exported
+`isValidContractId`, `isValidRpcUrl`, `parseVesting` and `findManifestEntry` are exported
 alongside the types (`Manifest`, `ManifestEntry`, `RawManifest`, `VestingInfo`,
 `CycleInfo`), plus `parseCycleInfo`, `isClaimWindowOpen` and
 `CLAIM_CHALLENGE_WINDOW_SECS`.

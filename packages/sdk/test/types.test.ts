@@ -4,6 +4,7 @@ import {
   ManifestParseError,
   findManifestEntry,
   isValidContractId,
+  isValidRpcUrl,
   isValidStellarAddress,
   parseManifest,
   parseVesting,
@@ -180,5 +181,17 @@ describe('address validators', () => {
   it('validates contract ids', () => {
     expect(isValidContractId('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC')).toBe(true);
     expect(isValidContractId(ADDRESS_A)).toBe(false);
+  });
+
+  it('validates RPC URLs as absolute http(s) URLs', () => {
+    expect(isValidRpcUrl('https://soroban-testnet.stellar.org')).toBe(true);
+    expect(isValidRpcUrl('http://localhost:8000/soroban/rpc')).toBe(true);
+    expect(isValidRpcUrl('  https://rpc.example.com/  ')).toBe(true);
+    expect(isValidRpcUrl('')).toBe(false);
+    expect(isValidRpcUrl('not-a-url')).toBe(false);
+    expect(isValidRpcUrl('/relative/path')).toBe(false);
+    expect(isValidRpcUrl('ftp://soroban-testnet.stellar.org')).toBe(false);
+    expect(isValidRpcUrl('ws://soroban-testnet.stellar.org')).toBe(false);
+    expect(isValidRpcUrl('javascript:alert(1)')).toBe(false);
   });
 });
