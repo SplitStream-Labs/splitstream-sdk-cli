@@ -172,6 +172,9 @@ The rest of the surface exists so the scheme can be checked locally:
 `manifestToLeafInputs`, `computeMerkleRoot`, `computeManifestRoot` and
 `verifyMerkleProof`.
 
+`verifyMerkleProof` throws a `SplitStreamError` unless the leaf, every sibling
+and the root are each exactly 32 bytes, the same `BytesN<32>` the vault accepts.
+
 The scheme is a port, and the port must stay byte-exact — a different leaf
 pre-image, leaf order or odd-node rule fails every claim with `InvalidProof` even
 though the manifest is correct. It is the frozen cross-repo contract shared with

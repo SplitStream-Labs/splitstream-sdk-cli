@@ -215,6 +215,66 @@ describe('buildClaimProof', () => {
   });
 });
 
+describe('verifyMerkleProof hash lengths', () => {
+  const valid = buildClaimProof(goldenManifest(), ADDRESS_B);
+  const short = 'ab'.repeat(31);
+  const long = 'ab'.repeat(33);
+
+  it('accepts the golden proof, with or without a 0x prefix', () => {
+    expect(valid.proof.length).toBeGreaterThan(0);
+    expect(verifyMerkleProof(valid.proof, valid.leaf, valid.computedRoot)).toBe(true);
+    expect(verifyMerkleProof(valid.proof.map((s) => `0x${s}`), `0x${valid.leaf}`, valid.computedRoot)).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ['short', short, 31],
+    ['long', long, 33],
+    ['empty', '', 0],
+  ])('rejects a leaf that is %s', (_, leaf, size) => {
+    expect(() => verifyMerkleProof(valid.proof, leaf, valid.computedRoot)).toThrow(
+      new SplitStreamError(`leaf must be 32 bytes, received ${size}`),
+    );
+  });
+
+  it.each([
+    ['short', short, 31],
+    ['long', long, 33],
+    ['empty', '', 0],
+  ])('rejects a sibling that is %s and names its position', (_, sibling, size) => {
+    const proof = [valid.proof[0] as string, sibling];
+    expect(() => verifyMerkleProof(proof, valid.leaf, valid.computedRoot)).toThrow(
+      new SplitStreamError(`proof[1] must be 32 bytes, received ${size}`),
+    );
+  });
+
+  it.each([
+    ['short', short, 31],
+    ['long', long, 33],
+    ['empty', '', 0],
+  ])('rejects a root that is %s', (_, root, size) => {
+    expect(() => verifyMerkleProof(valid.proof, valid.leaf, root)).toThrow(
+      new SplitStreamError(`root must be 32 bytes, received ${size}`),
+    );
+  });
+
+  it('rejects a short sibling even when the hashes would line up', () => {
+    // hashPair hashes any length, so a root built over a 31-byte sibling is
+    // self-consistent. The contract only takes BytesN<32>, so this must not pass.
+    const leaf = Buffer.from(merkleLeaf(ADDRESS_A, AMOUNT_A));
+    const sibling = Buffer.from(short, 'hex');
+    const root = Buffer.from(hashPair(leaf, sibling)).toString('hex');
+    expect(() => verifyMerkleProof([short], leaf.toString('hex'), root)).toThrow(SplitStreamError);
+  });
+
+  it('still reports bad hex before checking the length', () => {
+    expect(() => verifyMerkleProof(valid.proof, 'zz'.repeat(32), valid.computedRoot)).toThrow(
+      'leaf contains non-hex characters',
+    );
+  });
+});
+
 describe('merkleProofForLeaf', () => {
   it('returns one sibling per hashing level and every sibling is a 32-byte hash', () => {
     const tree = buildMerkleTree([

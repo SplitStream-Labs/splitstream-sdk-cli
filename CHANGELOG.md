@@ -8,6 +8,9 @@ both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`verifyMerkleProof` checks hash lengths.** The leaf, every proof element and
+  the root must each be 32 bytes, or it throws a `SplitStreamError` naming the
+  value. Before, a malformed proof could verify locally and then fail on-chain.
 - **`percentOf` validates `digits`.** It now throws a clear `Error` when
   `digits` is not an integer between 0 and 38, instead of a raw `RangeError`
   from `BigInt` or a misleading "token decimals" message.

@@ -237,18 +237,33 @@ export function merkleProofForLeaf(tree: MerkleTree, leaf: Uint8Array): Uint8Arr
 /**
  * Verifies a proof locally before it is submitted.
  *
- * Uses the same sorted-pair fold as the contract's `verify_proof`.
+ * Uses the same sorted-pair fold as the contract's `verify_proof`. The leaf,
+ * every sibling and the root must each decode to exactly
+ * {@link MERKLE_HASH_BYTES} bytes, as the contract's `BytesN<32>` arguments
+ * do: `hashPair` would happily hash a sibling of any length, so without this
+ * check a malformed proof could verify here and then fail on-chain.
  *
  * @param proof - sibling hashes, lowercase hex
  * @param leaf - leaf hash, lowercase hex
  * @param root - expected root, lowercase hex
+ * @throws {SplitStreamError} when the leaf, a sibling or the root is not a 32-byte hash
  */
 export function verifyMerkleProof(proof: readonly string[], leaf: string, root: string): boolean {
-  let computed = hexToBytes(leaf, 'leaf');
-  for (const [index, sibling] of proof.entries()) {
-    computed = hashPair(computed, hexToBytes(sibling, `proof[${index}]`));
+  const leafBytes = decodeHash(leaf, 'leaf');
+  const siblings = proof.map((sibling, index) => decodeHash(sibling, `proof[${index}]`));
+  const rootBytes = decodeHash(root, 'root');
+
+  let computed = leafBytes;
+  for (const sibling of siblings) {
+    computed = hashPair(computed, sibling);
   }
-  return bytesEqual(computed, hexToBytes(root, 'root'));
+  return bytesEqual(computed, rootBytes);
+}
+
+function decodeHash(value: string, what: string): Uint8Array {
+  const bytes = hexToBytes(value, what);
+  assertHashSize(bytes, what);
+  return bytes;
 }
 
 /**
