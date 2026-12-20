@@ -27,14 +27,40 @@ export function u32ToScVal(value: number): xdr.ScVal {
 /**
  * Encodes a `u64` argument. Cycle ids are `u64` in splitstream-core, not `u32`:
  * encoding them as u32 produces a type mismatch at simulation time.
+ *
+ * Runtime type checking is strict: only `number` and `bigint` are accepted.
+ * - A `number` must be a safe integer (no floats, no NaN, no Infinity).
+ * - A `bigint` must fit in the unsigned 64-bit range [0, 2^64 - 1].
+ * Passing `null`, `undefined`, a string, or any other type throws immediately
+ * rather than silently encoding 0n or an unexpected value.
  */
 export function u64ToScVal(value: number | bigint): xdr.ScVal {
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) {
-    throw new SplitStreamError(`expected a u64, received a non-safe integer ${value}`);
+  if (typeof value !== 'number' && typeof value !== 'bigint') {
+    throw new SplitStreamError(
+      `u64ToScVal expected a number or bigint, received ${typeof value}`,
+      { details: `value=${String(value)}` },
+    );
+  }
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value)) {
+      throw new SplitStreamError(
+        `u64ToScVal expected an integer, received ${value} (use a bigint for values above Number.MAX_SAFE_INTEGER)`,
+        { details: `value=${value}` },
+      );
+    }
+    if (!Number.isSafeInteger(value)) {
+      throw new SplitStreamError(
+        `u64ToScVal expected a safe integer (≤ 2^53 − 1), received ${value} — pass a bigint instead`,
+        { details: `value=${value}` },
+      );
+    }
   }
   const normalized = typeof value === 'bigint' ? value : BigInt(value);
   if (normalized < 0n || normalized > 0xffffffffffffffffn) {
-    throw new SplitStreamError(`expected a u64, received ${normalized.toString()}`);
+    throw new SplitStreamError(
+      `u64ToScVal expected a value in [0, 2^64 − 1], received ${normalized.toString()}`,
+      { details: `value=${normalized.toString()}` },
+    );
   }
   return nativeToScVal(normalized, { type: 'u64' });
 }

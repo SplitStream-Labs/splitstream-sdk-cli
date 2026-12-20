@@ -100,6 +100,7 @@ export {
   SplitStreamClient,
   TOKEN_METHODS,
   VAULT_METHODS,
+  type BuildClaimTxOptions,
   type SplitStreamClientOptions,
   type SubmittedTransaction,
 } from './client.js';

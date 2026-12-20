@@ -15,6 +15,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { SplitStreamClient, SplitStreamError } from '../src/index.js';
+import { ADDRESS_A as FIXTURE_ADDRESS_A, AMOUNT_A as FIXTURE_AMOUNT_A, GOLDEN } from './fixtures.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -468,6 +469,92 @@ describe('buildClaimTx', () => {
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, ['00'.repeat(32)])).rejects.toThrow(
       /must exist and be funded/,
     );
+  });
+});
+
+describe('buildClaimTx expectedRoot verification', () => {
+  /**
+   * We use the golden fixture so the proof/leaf/root values are cross-verified
+   * by merkleGolden.test.ts as well. FIXTURE_ADDRESS_A, FIXTURE_AMOUNT_A, and
+   * GOLDEN are imported from fixtures.ts at the top of this file.
+   */
+
+  it('succeeds silently when expectedRoot matches the proof', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it('throws SplitStreamError when the proof does not match the expectedRoot', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // Wrong root (all-zero) — proof is correct but root is wrong
+    const wrongRoot = '00'.repeat(32);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: wrongRoot,
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: wrongRoot,
+      }),
+    ).rejects.toThrow(/proof verification failed/);
+  });
+
+  it('throws SplitStreamError when the amount is wrong (leaf mismatch)', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // Correct root but wrong amount → leaf is wrong → proof cannot match
+    const wrongAmount = FIXTURE_AMOUNT_A + 1n;
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, wrongAmount, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, wrongAmount, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).rejects.toThrow(/proof verification failed/);
+  });
+
+  it('throws SplitStreamError when expectedRoot is not valid hex', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: 'not-a-root',
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: 'not-a-root',
+      }),
+    ).rejects.toThrow(/expectedRoot must be a 32-byte hex/);
+  });
+
+  it('skips verification when expectedRoot is omitted (backward compatible)', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // No expectedRoot — no verification, should not throw
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, ['00'.repeat(32)]),
+    ).resolves.toBeDefined();
   });
 });
 

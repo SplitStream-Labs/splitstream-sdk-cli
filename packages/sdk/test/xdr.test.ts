@@ -58,6 +58,55 @@ describe('address and integer encoding', () => {
     expect(() => u64ToScVal(2n ** 64n)).toThrow(SplitStreamError);
   });
 
+  it('u64ToScVal rejects null, undefined, string, and other non-numeric types', () => {
+    // These are deliberate `any` casts to simulate bad runtime input from
+    // config files, JSON responses, or untyped callers.
+    expect(() => u64ToScVal(null as unknown as number)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(null as unknown as number)).toThrow(/number or bigint/);
+
+    expect(() => u64ToScVal(undefined as unknown as number)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(undefined as unknown as number)).toThrow(/number or bigint/);
+
+    expect(() => u64ToScVal('123' as unknown as number)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal('123' as unknown as number)).toThrow(/number or bigint/);
+
+    expect(() => u64ToScVal({} as unknown as number)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal([] as unknown as number)).toThrow(SplitStreamError);
+  });
+
+  it('u64ToScVal rejects float, NaN, and non-safe numbers', () => {
+    expect(() => u64ToScVal(1.5)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(1.5)).toThrow(/integer/);
+
+    expect(() => u64ToScVal(Number.NaN)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(Number.NaN)).toThrow(/integer/);
+
+    expect(() => u64ToScVal(Number.POSITIVE_INFINITY)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(Number.POSITIVE_INFINITY)).toThrow(/integer/);
+
+    // 2^53 is NOT a safe integer (Number.MAX_SAFE_INTEGER === 2^53 - 1)
+    expect(() => u64ToScVal(2 ** 53)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(2 ** 53)).toThrow(/safe integer/);
+
+    expect(() => u64ToScVal(Number.MAX_VALUE)).toThrow(SplitStreamError);
+  });
+
+  it('u64ToScVal rejects out-of-range bigints', () => {
+    expect(() => u64ToScVal(-1n)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(-1n)).toThrow(/\[0, 2\^64/);
+
+    expect(() => u64ToScVal(2n ** 64n)).toThrow(SplitStreamError);
+    expect(() => u64ToScVal(2n ** 64n)).toThrow(/\[0, 2\^64/);
+  });
+
+  it('u64ToScVal accepts the full valid range boundaries', () => {
+    expect(u64ToScVal(0).type).toBe('scvU64');
+    expect(u64ToScVal(0n).type).toBe('scvU64');
+    expect(u64ToScVal(Number.MAX_SAFE_INTEGER).type).toBe('scvU64');
+    // MAX u64 value: 2^64 - 1
+    expect(u64ToScVal(0xffffffffffffffffn).type).toBe('scvU64');
+  });
+
   it('decodes booleans and rejects mismatched types', () => {
     expect(scValToBool(nativeToScVal(true, { type: 'bool' }), 'test')).toBe(true);
     expect(() => scValToBool(nativeToScVal(1n, { type: 'i128' }), 'test')).toThrow(SplitStreamError);
