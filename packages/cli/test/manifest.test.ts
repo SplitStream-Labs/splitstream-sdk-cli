@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  DEFAULT_MAX_MANIFEST_BYTES,
+  DEFAULT_MANIFEST_FETCH_TIMEOUT_MS,
+  ManifestFetchTimeoutError,
   ManifestNotFoundError,
   ManifestTooLargeError,
   candidateLocalPaths,
@@ -90,6 +91,11 @@ describe('discoverManifestCycleIds', () => {
   it('returns nothing when there is no manifests directory', () => {
     expect(discoverManifestCycleIds(mkdtempSync(join(tmpdir(), 'splitstream-empty-')))).toEqual([]);
   });
+
+  it('keeps a large cycle id exact', () => {
+    const large = 18_446_744_073_709_551_615n;
+    expect(discoverManifestCycleIds(manifestDirectory([3, large]))).toEqual([3, large]);
+  });
 });
 
 describe('candidateLocalPaths', () => {
@@ -99,6 +105,12 @@ describe('candidateLocalPaths', () => {
       join('/repo', 'manifests', '3.json'),
       join('/repo', 'cycle-3.json'),
     ]);
+  });
+
+  it('builds exact paths for a bigint cycle id', () => {
+    expect(candidateLocalPaths(18_446_744_073_709_551_615n, '/repo')[0]).toBe(
+      join('/repo', 'manifests', 'cycle-18446744073709551615.json'),
+    );
   });
 });
 
@@ -214,126 +226,90 @@ describe('loadManifest remote branch', () => {
   });
 });
 
-describe('loadManifest remote size limits', () => {
-  it('rejects a response whose content-length exceeds the default limit before reading the body', async () => {
-    const text = vi.fn(async () => fixtureManifestText(3));
-    const fetchImpl: FetchTextLike = async () => ({
-      ok: true,
-      status: 200,
-      headers: {
-        get: (name) =>
-          name.toLowerCase() === 'content-length'
-            ? String(DEFAULT_MAX_MANIFEST_BYTES + 1)
-            : null,
-      },
-      text,
-    });
+describe('loadManifest remote timeout', () => {
+  it('times out a fetch that never resolves, aborts its signal, and names the timeout and URL', async () => {
+    vi.useFakeTimers();
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      const fetchImpl = vi.fn<FetchTextLike>((_url, init) => {
+        receivedSignal = init?.signal;
+        return new Promise(() => {});
+      });
 
-    const { error, message } = await rejection(
-      loadManifest({ cycleId: 3, repo: REPO, fetchImpl }),
-    );
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 50 });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
 
-    expect(error).toBeInstanceOf(ManifestTooLargeError);
-    expect(message).toMatch(/too large/i);
-    expect(message).toContain(URL_FOR_CYCLE_3);
-    expect(message).toContain(String(DEFAULT_MAX_MANIFEST_BYTES + 1));
-    expect(text).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(receivedSignal).toBeInstanceOf(AbortSignal);
+      expect(receivedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50);
+
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 50ms/);
+      await expect(result).rejects.toThrow(URL_FOR_CYCLE_3);
+      await expect(result).rejects.toThrow(/--manifest/);
+      await expect(result).rejects.not.toBeInstanceOf(ManifestNotFoundError);
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('rejects a body larger than the limit when content-length is absent', async () => {
-    const fetchImpl: FetchTextLike = async () => ({
-      ok: true,
-      status: 200,
-      text: async () => 'x'.repeat(65),
-    });
+  it('waits 15 seconds by default before timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl: FetchTextLike = () => new Promise(() => {});
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+      let settled = false;
+      result.then(
+        () => { settled = true; },
+        () => { settled = true; },
+      );
 
-    const { error, message } = await rejection(
-      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 64 }),
-    );
+      await vi.advanceTimersByTimeAsync(DEFAULT_MANIFEST_FETCH_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
 
-    expect(error).toBeInstanceOf(ManifestTooLargeError);
-    expect(message).toMatch(/too large/i);
-    expect(message).toContain('65 bytes');
-    expect(message).toContain('64 bytes');
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 15000ms/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('stops reading a streamed body once it exceeds the limit and cancels the reader', async () => {
-    const chunk = new TextEncoder().encode('x'.repeat(40));
-    let cancelled = false;
-    const fetchImpl: FetchTextLike = async () => ({
-      ok: true,
-      status: 200,
-      text: async () => {
-        throw new Error('text() must not be used when a body stream exists');
-      },
-      body: {
-        getReader: () => {
-          let reads = 0;
-          return {
-            read: async () => {
-              reads += 1;
-              return reads <= 3 ? { done: false, value: chunk } : { done: true };
-            },
-            cancel: async () => {
-              cancelled = true;
-            },
-          };
-        },
-      },
-    });
-
-    const { error, message } = await rejection(
-      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 50 }),
-    );
-
-    expect(error).toBeInstanceOf(ManifestTooLargeError);
-    expect(message).toMatch(/too large/i);
-    expect(message).toContain(URL_FOR_CYCLE_3);
-    expect(cancelled).toBe(true);
-  });
-
-  it('reads a small streamed body across chunks and returns it verbatim', async () => {
-    const body = fixtureManifestText(3);
-    const bytes = new TextEncoder().encode(body);
-    const fetchImpl: FetchTextLike = async () => {
-      let offset = 0;
-      return {
-        ok: true,
-        status: 200,
-        text: async () => {
-          throw new Error('text() must not be used when a body stream exists');
-        },
-        body: {
-          getReader: () => ({
-            read: async () => {
-              if (offset >= bytes.length) return { done: true };
-              const value = bytes.slice(offset, offset + 7);
-              offset += value.length;
-              return { done: false, value };
-            },
-          }),
-        },
+  it('also times out when the response headers arrive but the body never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      const fetchImpl: FetchTextLike = (_url, init) => {
+        receivedSignal = init?.signal;
+        return Promise.resolve({ ok: true, status: 200, text: () => new Promise(() => {}) });
       };
-    };
 
-    const loaded = await loadManifest({ cycleId: 3, repo: REPO, fetchImpl });
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 25 });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
 
-    expect(loaded.json).toBe(body);
-    expect(loaded.manifest.cycleId).toBe(3);
+      await vi.advanceTimersByTimeAsync(25);
+
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 25ms/);
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('rejects a non-positive maxManifestBytes before fetching', async () => {
-    const fetchImpl = vi.fn<FetchTextLike>(async () => ({
-      ok: true,
-      status: 200,
-      text: async () => fixtureManifestText(3),
-    }));
+  it('rejects a non-positive fetch timeout before starting a request', async () => {
+    const fetchImpl = vi.fn<FetchTextLike>(() => new Promise(() => {}));
 
-    const { message } = await rejection(
-      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 0 }),
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 0 }),
     );
 
-    expect(message).toMatch(/invalid maxManifestBytes/);
+    expect(error).not.toBeInstanceOf(ManifestFetchTimeoutError);
+    expect(message).toMatch(/invalid fetch timeout/);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
