@@ -110,7 +110,7 @@ Each returns an assembled, **unsigned** transaction with the footprint and resou
 
 Exported alongside the client:
 
-- **Merkle proofs** — `buildClaimProof(manifest, identifier)` is the one call a contributor needs; it returns the proof, the leaf, the computed root and whether they agree. `verifyMerkleProof`, `computeMerkleRoot`, `computeManifestRoot`, `merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofForLeaf` and `manifestToLeafInputs` are there so the scheme can be checked locally.
+- **Merkle proofs** — `buildClaimProof(manifest, identifier)` is the one call a contributor needs; it returns the proof, the leaf, the computed root and whether they agree. `verifyMerkleProof`, `computeMerkleRoot`, `computeManifestRoot`, `merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofAtIndex`, `merkleProofForLeaf` and `manifestToLeafInputs` are there so the scheme can be checked locally.
 - **Manifests** — `parseManifest` validates and normalizes a raw manifest and throws `ManifestParseError` naming the offending field; `findManifestEntry`, `parseVesting`, `isValidStellarAddress` and `isValidContractId` round it out.
 - **Amounts** — `formatTokenAmount`, `formatTokenAmountWithSeparators`, `parseTokenAmount`, `percentOf`, `truncateAddress`. `parseTokenAmount` rejects excess precision rather than rounding.
 - **Errors** — `SplitStreamError` carries the numeric contract `code`, its decoded `codeName` and the raw `details`. `SPLITSTREAM_CONTRACT_ERRORS`, `contractError`, `parseContractErrorCode`, `splitstreamErrorName` and `toSplitStreamError` are exported for callers that classify failures themselves.
