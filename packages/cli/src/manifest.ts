@@ -60,9 +60,9 @@ export function discoverManifestCycleIds(cwd: string = process.cwd()): CycleId[]
       .filter((entry) => entry.isFile())
       .map((entry) => /^cycle-(\d+)\.json$/.exec(entry.name)?.[1] ?? /^(\d+)\.json$/.exec(entry.name)?.[1])
       .filter((value): value is string => value !== undefined)
-      .map((value) => Number.parseInt(value, 10))
-      .filter((value) => Number.isInteger(value));
-    return [...new Set(ids)].sort((a, b) => a - b);
+      .map((value) => BigInt(value))
+      .filter((value) => value <= U64_MAX);
+    return [...new Set(ids)].sort(compareCycleIds).map(cycleIdFromBigInt);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return [];
