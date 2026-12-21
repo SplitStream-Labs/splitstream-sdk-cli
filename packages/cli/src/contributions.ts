@@ -466,11 +466,39 @@ export async function fetchMergedPullRequests(
 
 /** Extracts `owner/name` from any GitHub remote URL form. */
 export function parseRepoSlug(remoteUrl: string): string | null {
-  const match =
-    /github\.com[/:]([^/\s]+)\/([^/\s]+?)(?:\.git)?$/i.exec(remoteUrl.trim()) ??
-    /^([^/\s]+)\/([^/\s]+)$/.exec(remoteUrl.trim());
-  if (!match?.[1] || !match[2]) return null;
-  return `${match[1]}/${match[2]}`;
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'github.com' && host !== 'www.github.com') return null;
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length !== 2) return null;
+    const owner = segments[0];
+    const repo = segments[1]?.replace(/\.git$/i, '');
+    if (!owner || !repo) return null;
+    return `${owner}/${repo}`;
+  }
+
+  const sshMatch =
+    /^(?:(?:ssh:\/\/)?(?:[^@\s]+@)?)?(?:www\.)?github\.com[/:]([^/\s]+)\/([^/\s]+?)\/?$/i.exec(
+      trimmed,
+    );
+  if (sshMatch?.[1] && sshMatch[2]) {
+    const repo = sshMatch[2].replace(/\.git$/i, '');
+    if (!repo) return null;
+    return `${sshMatch[1]}/${repo}`;
+  }
+
+  const bareMatch = /^([^/\s:@]+)\/([^/\s:@]+)$/.exec(trimmed);
+  if (!bareMatch?.[1] || !bareMatch[2]) return null;
+  return `${bareMatch[1]}/${bareMatch[2]}`;
 }
 
 /** Best-effort `origin` remote of the current repository, or null. */

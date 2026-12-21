@@ -15,9 +15,11 @@ Client tooling for SplitStream, the pro-rata contributor payout vault on Stellar
 | **splitstream-sdk-cli** | **This repo** — the client SDK and CLI contributors claim with and maintainers simulate and report with |
 
 ![CI](https://github.com/SplitStream-Labs/splitstream-sdk-cli/actions/workflows/ci.yml/badge.svg)
-![Node](https://img.shields.io/badge/node-24-green)
+![Node](https://img.shields.io/badge/node-%3E%3D20-green)
 ![License](https://img.shields.io/github/license/SplitStream-Labs/splitstream-sdk-cli)
 [![npm](https://img.shields.io/npm/v/@splitstream/sdk)](https://www.npmjs.com/package/@splitstream/sdk)
+
+> **Node.js support:** Minimum supported version is Node.js `>=20` (`engines.node`). CI runs on Node.js 24.
 
 [SDK on npm](https://www.npmjs.com/package/@splitstream/sdk) · [Docs](https://splitstream.gitbook.io/splitstream-sdk-cli/) · [Testnet Explorer](https://stellar.expert/explorer/testnet/contract/CB456KGXH4233BHW5BUEJMN6OJ4ZMWMPP3OXJU5HVQ2T2F7A7XHWLTAT) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -48,7 +50,8 @@ Run the CLI straight from the build output:
 node packages/cli/dist/index.js --help
 ```
 
-`npm run typecheck` type-checks both workspaces without emitting anything.
+`npm run typecheck` builds the SDK first, then type-checks both workspaces
+without additional emit.
 
 ## Repository layout
 
@@ -160,7 +163,7 @@ The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMer
 
 ## Command reference
 
-Every command supports `-v, --verbose`, which prints stack traces and raw RPC detail on failure. Commands that talk to the chain also accept `--rpc-url`, `--network-passphrase`, `--vault` and `--token` to override the environment.
+Every command supports `--config <path>`, which loads configuration from that JSON file instead of `SPLITSTREAM_CONFIG` or the default config paths, and `-v, --verbose`, which prints stack traces and raw RPC detail on failure. Commands that talk to the chain also accept `--rpc-url`, `--network-passphrase`, `--vault` and `--token` to override the environment.
 
 ### For maintainers
 
@@ -184,6 +187,12 @@ splitstream simulate --repo owner/name --repo owner/other --manifest manifests/c
 | `--map <path>` | JSON object of `handle -> Stellar address` |
 | `--max-prs <n>` | Maximum merged pull requests to consider (default `300`) |
 | `--json` | Machine-readable output |
+| `--explain` | Print JSON with contributor and PR/closing-issue provenance |
+
+`--explain` prints expanded JSON with a `provenance` array containing each
+contributor's repositories and pull requests (repo, number, URL and author),
+plus the closing issue numbers and GitHub URLs. Without it, default JSON output
+remains unchanged.
 
 #### `splitstream report`
 
@@ -221,9 +230,14 @@ splitstream claim --cycle 3 --repo owner/name --wallet hardware
 | `--manifest`, `--repo`, `--ref` | Where to read the manifest from |
 | `--contributor <address\|handle>` | Who is claiming; defaults to the signing wallet |
 | `--wallet local\|hardware` | Signing method (defaults to a prompt) |
+| `--derivation-path <path>` | Ledger derivation path (default: `44'/148'/0'`) |
 | `-y, --yes` | Skip the confirmation prompt |
 | `--force` | Proceed even when the recomputed root disagrees with the manifest |
 | `--no-withdraw` | Stop after `credit_claim` |
+
+`--yes` submits both `credit_claim` and `withdraw` without prompting. Use
+`--no-withdraw` with it to stop after the credit. Without `--yes`, declining the
+withdrawal confirmation leaves the credited balance in the vault.
 
 ### For everyone
 
@@ -257,14 +271,16 @@ Copy `.env.example` to `.env` and fill it in — `.env` is loaded on startup and
 | `SPLITSTREAM_VAULT_CONTRACT_ID` | Vault contract (`C...`) |
 | `SPLITSTREAM_TOKEN_CONTRACT_ID` | Payout token contract (`C...`) |
 | `SPLITSTREAM_DEV_SECRET_KEY` | **Testnet-only, insecure** local signing seed |
-| `GITHUB_TOKEN` | Optional; raises `simulate`'s GitHub rate limit |
+| `GITHUB_TOKEN` | Raises GitHub rate limits; required for private-repository manifests, with Contents: read access |
 | `SPLITSTREAM_CONFIG` | Optional path to a JSON config file |
 
 Precedence is **flags → environment → config file**. Contract ids are validated as real Soroban ids (`C...`, including the StrKey checksum). `simulate` never touches the chain, so it needs none of the chain variables.
 
+Private manifests use the GitHub contents API with the configured token (`GITHUB_TOKEN`, or `githubToken` in the config file). Give the token access to the requested repository and **Contents: read** permission. Public manifests continue to work without a token. Authentication headers are not included in output, and authenticated requests do not follow redirects. HTTP 401/403/404 errors include a permissions hint.
+
 ### Config file
 
-A JSON object, read from `SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then `~/.config/splitstream/config.json`:
+A JSON object, read from `--config <path>` when given, otherwise from `SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then `~/.config/splitstream/config.json`:
 
 ```json
 {
