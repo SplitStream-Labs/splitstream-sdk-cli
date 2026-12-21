@@ -4,6 +4,7 @@ import {
   countIssuesByContributor,
   estimateAllocations,
   extractClosingIssueRefs,
+  parseRepoSlug,
   type MergedPullRequest,
 } from '../src/contributions.js';
 import { ADDRESS_A } from './fixtures.js';
@@ -38,6 +39,147 @@ describe('extractClosingIssueRefs', () => {
   it('handles an empty or missing body', () => {
     expect(extractClosingIssueRefs(null)).toEqual([]);
     expect(extractClosingIssueRefs('')).toEqual([]);
+  });
+
+  it('ignores closing references inside fenced code blocks', () => {
+    const body = [
+      'Closes #1',
+      '```ts',
+      'Closes #2',
+      'Fixes #3',
+      '```',
+      '~~~',
+      'Resolves #4',
+      '~~~',
+      'Fixes #5',
+    ].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1, 5]);
+  });
+
+  it('ignores closing references inside inline code spans', () => {
+    expect(extractClosingIssueRefs('Use `Closes #2` and ``Fixes #3``; closes #1')).toEqual([1]);
+  });
+
+  it('ignores closing references inside HTML comments', () => {
+    const body = 'Closes #1\n<!-- Closes #2\nFixes #3 -->\nResolves #4';
+    expect(extractClosingIssueRefs(body)).toEqual([1, 4]);
+  });
+
+  it('ignores closing references in quoted examples', () => {
+    const body = '> Closes #2\n>> Fixes #3\n\nResolves #1';
+    expect(extractClosingIssueRefs(body)).toEqual([1]);
+  });
+
+  it('ignores lazy continuation lines of a blockquote', () => {
+    expect(extractClosingIssueRefs('> quoted example\nCloses #2')).toEqual([]);
+    expect(extractClosingIssueRefs('> quoted example\nCloses #2\n\nCloses #1')).toEqual([1]);
+  });
+
+  it('ignores blockquotes with leading spaces', () => {
+    const body = ['   > Closes #2', '  > Fixes #3', ' > Resolves #4', '', 'Closes #1'].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1]);
+  });
+
+  it('keeps only real references when prose mixes real and ignored references', () => {
+    const body = [
+      'Closes #1',
+      '```',
+      'Closes #2',
+      '```',
+      'Example: `Fixes #3`',
+      '<!-- Resolves #4 -->',
+      '> Closes #5',
+      '',
+      'Also fixes #6 and CLOSES #1.',
+    ].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1, 6]);
+  });
+
+  it('preserves spacing when removing ignored regions so text cannot join', () => {
+    expect(extractClosingIssueRefs('Clo<!-- -->ses #9')).toEqual([]);
+  });
+
+  it('does not bridge a keyword to an issue number through inline code', () => {
+    expect(extractClosingIssueRefs('Closes `draft` #42')).toEqual([]);
+  });
+
+  it('does not bridge a keyword to an issue number through an HTML comment', () => {
+    expect(extractClosingIssueRefs('Closes<!-- -->#42')).toEqual([]);
+    expect(extractClosingIssueRefs('Closes <!-- --> #42')).toEqual([42]);
+  });
+
+  it('does not bridge a keyword to an issue number through a fenced code block', () => {
+    const body = ['Closes', '```', 'note', '```', '#42'].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([]);
+  });
+
+  it('does not bridge a keyword to an issue number through a blockquote', () => {
+    const body = ['Closes', '> quoted example', '#42'].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([]);
+  });
+
+  it('ignores closing references after an unclosed code fence', () => {
+    expect(extractClosingIssueRefs('Closes #1\n```\nCloses #2\nFixes #3')).toEqual([1]);
+    expect(extractClosingIssueRefs('Closes #1\n~~~\nResolves #2')).toEqual([1]);
+  });
+
+  it('ignores closing references after an unclosed HTML comment', () => {
+    expect(extractClosingIssueRefs('Closes #1\n<!-- Closes #2\nFixes #3')).toEqual([1]);
+  });
+
+  it('requires a closing fence with a matching character and enough length', () => {
+    const body = [
+      '````',
+      'Closes #2',
+      '```',
+      'Fixes #3',
+      '~~~~',
+      'Resolves #4',
+      '````',
+      'Closes #1',
+    ].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1]);
+  });
+
+  it('accepts a closing fence longer than the opening fence', () => {
+    expect(extractClosingIssueRefs('```\nCloses #2\n````\nCloses #1')).toEqual([1]);
+    expect(extractClosingIssueRefs('~~~\nCloses #2\n~~~~\nCloses #1')).toEqual([1]);
+  });
+
+  it('ignores fenced code blocks indented by 0 to 3 spaces', () => {
+    const body = [
+      'Closes #1',
+      ' ```',
+      'Closes #2',
+      ' ```',
+      '  ```',
+      'Fixes #3',
+      '  ```',
+      '   ~~~',
+      'Resolves #4',
+      '   ~~~',
+      'Closes #5',
+    ].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1, 5]);
+  });
+
+  it('handles CRLF line endings in ignored regions', () => {
+    const body = [
+      'Closes #1',
+      '```',
+      'Closes #2',
+      '```',
+      '> Closes #3',
+      '<!-- Closes #4 -->',
+      'Closes #5',
+    ].join('\r\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1, 5]);
+  });
+
+  it('does not pair inline code spans across paragraphs', () => {
+    const body = ['Use `foo', '', 'Closes #1', '', 'bar`'].join('\n');
+    expect(extractClosingIssueRefs(body)).toEqual([1]);
+    expect(extractClosingIssueRefs('Use `Closes #2\ncontinued` and Closes #1')).toEqual([1]);
   });
 });
 
@@ -111,5 +253,36 @@ describe('estimateAllocations', () => {
     expect(allocations).toEqual([]);
     expect(totalIssuesClosed).toBe(0);
     expect(dustRemainder).toBe(500n);
+  });
+});
+
+describe('parseRepoSlug', () => {
+  it('parses HTTP(S) GitHub URLs with trailing slashes, .git, queries, and fragments', () => {
+    expect(parseRepoSlug('https://github.com/owner/repo')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo/')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git/')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo?tab=readme-ov-file')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo#readme')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git/?ref=main#top')).toBe('owner/repo');
+    expect(parseRepoSlug('http://www.github.com/owner/repo/')).toBe('owner/repo');
+  });
+
+  it('parses SSH and bare-slug forms', () => {
+    expect(parseRepoSlug('git@github.com:owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('git@github.com:owner/repo')).toBe('owner/repo');
+    expect(parseRepoSlug('ssh://git@github.com/owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('owner/repo')).toBe('owner/repo');
+  });
+
+  it('rejects non-GitHub hosts and malformed URLs', () => {
+    expect(parseRepoSlug('https://gitlab.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('https://notgithub.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('https://github.com.evil.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('git@gitlab.com:owner/repo.git')).toBeNull();
+    expect(parseRepoSlug('git@notgithub.com:owner/repo.git')).toBeNull();
+    expect(parseRepoSlug('https://github.com/owner/repo/issues/1')).toBeNull();
+    expect(parseRepoSlug('https://github.com/owner/.git')).toBeNull();
+    expect(parseRepoSlug('')).toBeNull();
   });
 });

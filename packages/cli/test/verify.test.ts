@@ -96,6 +96,17 @@ describe('runVerify', () => {
     expect(result.checks.find(({ name }) => name === 'Cycle ID')?.status).toBe('FAIL');
   });
 
+  it('matches a cycle id above Number.MAX_SAFE_INTEGER exactly', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    const result = await runVerify({
+      manifest: writeManifestFile({ cycleId: large }),
+      cycle: large.toString(),
+    });
+
+    expect(result.cycleId).toBe(large);
+    expect(result.checks.find(({ name }) => name === 'Cycle ID')?.status).toBe('PASS');
+  });
+
   it('compares the manifest root with the on-chain root when RPC is configured', async () => {
     const manifest = buildManifest();
     const result = await runVerify(
