@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { bytesToHex, computeMerkleRoot, parseManifest, type Manifest } from '@splitstream/sdk';
+import { bytesToHex, computeMerkleRoot, parseManifest, type CycleId, type Manifest } from '@splitstream/sdk';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 
 /**
@@ -52,7 +52,7 @@ export function fixtureRoot(rows: typeof ROWS = ROWS): string {
 }
 
 export interface ManifestOverrides {
-  cycleId?: number;
+  cycleId?: CycleId;
   /** Overrides the published root, which is how "tampered manifest" is set up. */
   merkleRoot?: string;
   poolAmount?: string;
@@ -60,8 +60,10 @@ export interface ManifestOverrides {
 }
 
 function rawManifest(overrides: ManifestOverrides = {}): Record<string, unknown> {
+  const cycleId = overrides.cycleId ?? 7;
   return {
-    cycleId: overrides.cycleId ?? 7,
+    // JSON has no bigint, so a large cycle id is written as a decimal string.
+    cycleId: typeof cycleId === 'bigint' ? cycleId.toString() : cycleId,
     generatedAt: '2026-09-01T00:00:00.000Z',
     poolAmount: overrides.poolAmount ?? '100000000',
     totalIssuesClosed: TOTAL_ISSUES_CLOSED,
@@ -90,7 +92,7 @@ export function writeManifestFile(overrides: ManifestOverrides = {}): string {
 }
 
 /** Creates a fresh repository checkout containing `manifests/cycle-<id>.json`. */
-export function manifestDirectory(cycleIds: readonly number[]): string {
+export function manifestDirectory(cycleIds: readonly CycleId[]): string {
   const directory = mkdtempSync(join(tmpdir(), 'splitstream-repo-'));
   const manifests = join(directory, 'manifests');
   mkdirSync(manifests, { recursive: true });
