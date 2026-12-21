@@ -360,3 +360,117 @@ describe('runClaim', () => {
     expect(output()).toContain('aborted before signing');
   });
 });
+
+describe('runClaim --json', () => {
+  /** Silences stderr (human progress goes there in --json mode) and returns stdout. */
+  function captureJsonRun(): () => unknown {
+    const out: string[] = [];
+    spies.push(
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+        out.push(String(chunk));
+        return true;
+      }),
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true),
+    );
+    return () => JSON.parse(out.join(''));
+  }
+
+  it('prints a single JSON document with the plan and both transaction hashes', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient();
+    const result = captureJsonRun();
+
+    // A confirm that would fail the test proves --json never prompts.
+    const confirm = async () => {
+      throw new Error('--json must not prompt');
+    };
+    await runClaim(baseFlags(manifest, { json: true }), { client, confirm });
+
+    expect(built).toEqual(['credit_claim', 'withdraw']);
+    expect(result()).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      status: 'success',
+      error: null,
+      plan: {
+        cycleId: 7,
+        contributor: ADDRESS_A,
+        github: 'ada',
+        amount: '50000000',
+        tokenDecimals: 7,
+        rootMatches: true,
+        onChainRootMatches: true,
+        claimsOpen: true,
+      },
+      transactions: [
+        { step: 'credit_claim', hash: HASH, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${HASH}` },
+        { step: 'withdraw', hash: HASH },
+      ],
+    });
+  });
+
+  it('stops after credit_claim with --no-withdraw', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient();
+    const result = captureJsonRun();
+
+    await runClaim(baseFlags(manifest, { json: true, withdraw: false }), { client });
+
+    expect(built).toEqual(['credit_claim']);
+    expect((result() as { transactions: unknown[] }).transactions).toHaveLength(1);
+  });
+
+  it('reports a refusal as JSON and still fails the command', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({ onChainRoot: 'ff'.repeat(32) });
+    const result = captureJsonRun();
+
+    await expect(runClaim(baseFlags(manifest, { json: true }), { client })).rejects.toThrow(
+      /does not match the manifest root/,
+    );
+
+    expect(built).toEqual([]);
+    expect(result()).toMatchObject({
+      ok: false,
+      status: 'refused',
+      transactions: [],
+      error: { code: 'ON_CHAIN_ROOT_MISMATCH' },
+      plan: { onChainRootMatches: false },
+    });
+  });
+
+  it('reports an already-claimed cycle as its own status', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({ alreadyClaimed: true });
+    const result = captureJsonRun();
+
+    await expect(runClaim(baseFlags(manifest, { json: true }), { client })).rejects.toThrow(
+      /already claimed cycle 7/,
+    );
+
+    expect(built).toEqual([]);
+    expect(result()).toMatchObject({
+      ok: false,
+      status: 'already_claimed',
+      error: { code: 'ALREADY_CLAIMED' },
+    });
+  });
+
+  it('refuses to run without --yes because it cannot prompt', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient();
+    const result = captureJsonRun();
+
+    await expect(
+      runClaim(baseFlags(manifest, { json: true, yes: false }), { client }),
+    ).rejects.toThrow(/requires --yes/);
+
+    expect(built).toEqual([]);
+    expect(result()).toMatchObject({ ok: false, status: 'error', plan: null });
+  });
+});

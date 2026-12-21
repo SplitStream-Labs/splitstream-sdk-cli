@@ -112,6 +112,7 @@ transactions.
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
+| `--json` | off | Print one JSON result on stdout; non-interactive, requires `--yes` |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
@@ -122,8 +123,50 @@ transactions.
 the local testnet key if one is configured, otherwise the connected Ledger
 device, matched against the manifest before anything is signed.
 
-`claim` has no `--json` flag: it is an interactive signing flow, and its output
-is the transaction hashes it submitted.
+### `claim --json`
+
+`--json` is for automation. It never prompts, so it requires `--yes`, and in this
+mode `--yes` approves both the `credit_claim` and the `withdraw` transaction
+(pass `--no-withdraw` to stop after `credit_claim`). Stdout carries exactly one
+JSON document; the human-readable progress goes to stderr. A refused or failed
+claim prints the same document with `"ok": false` and still exits non-zero.
+
+```json
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "status": "success",
+  "plan": {
+    "network": "testnet",
+    "cycleId": 3,
+    "contributor": "G...",
+    "github": "ada",
+    "amount": "50000000",
+    "tokenDecimals": 7,
+    "manifestSource": "manifests/cycle-3.json",
+    "computedRoot": "…",
+    "manifestRoot": "…",
+    "rootMatches": true,
+    "onChainRoot": "…",
+    "onChainRootMatches": true,
+    "claimsOpen": true,
+    "claimsOpenAt": "2026-09-02T00:00:00.000Z"
+  },
+  "transactions": [
+    { "step": "credit_claim", "hash": "…", "explorerUrl": "https://…" },
+    { "step": "withdraw", "hash": "…", "explorerUrl": "https://…" }
+  ],
+  "error": null
+}
+```
+
+- `amount` is a base-unit integer string, never a float.
+- `status` is `success`, `refused` (a safety check stopped the claim before
+  signing), `already_claimed`, or `error`.
+- On failure `error` is `{ "code", "message" }`. Refusal codes are
+  `ROOT_MISMATCH`, `ON_CHAIN_ROOT_MISMATCH`, `CYCLE_NOT_POSTED`,
+  `CHALLENGE_WINDOW_OPEN` and `ALREADY_CLAIMED`; anything else is `ERROR`.
+- `plan` is `null` when the failure happened before the plan was built.
 
 ## `splitstream report`
 
@@ -135,7 +178,7 @@ Generates the per-cycle markdown transparency report.
 | `--manifest <path>` | — | Manifest file for the cycle |
 | `--repo <owner/name>` | — | Repository to fetch the manifest from |
 | `--ref <ref>` | `main` | Git ref to read manifests from |
-| `--out <path>` | `SPLITSTREAM_REPORT.md` | Output path |
+| `--out <path>` | `SPLITSTREAM_REPORT.md` | Output path; missing parent directories are created and the file is written atomically |
 | `--concurrency <n>` | `5` | Parallel contract reads, 1–20 |
 | `--stdout` | off | Print the report instead of writing it to disk |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
