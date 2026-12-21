@@ -101,6 +101,14 @@ describe('candidateLocalPaths', () => {
 });
 
 describe('loadManifest source preference', () => {
+  it('does not need a cycle id when loading an explicit manifest path', async () => {
+    const path = writeManifestFile({ cycleId: 3 });
+
+    const loaded = await loadManifest({ manifestPath: path });
+
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
   it('uses an explicit --manifest path and never calls GitHub', async () => {
     const path = writeManifestFile({ cycleId: 3 });
     const remote = remoteFetch(fixtureManifestText(3));

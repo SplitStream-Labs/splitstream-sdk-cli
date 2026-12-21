@@ -19,7 +19,8 @@ export type FetchTextLike = (
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
 export interface LoadManifestOptions {
-  cycleId: number;
+  /** Required unless an explicit manifest file path is supplied. */
+  cycleId?: number;
   /** Explicit path to a manifest JSON file. */
   manifestPath?: string;
   /** `owner/name` for a remote repository, or a local directory of a checkout. */
@@ -136,6 +137,12 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
 
   if (options.manifestPath) {
     return readAndParse(options.manifestPath, cycleId);
+  }
+
+  if (cycleId === undefined) {
+    throw new ManifestNotFoundError(
+      'a cycle id is required when locating a manifest without an explicit path',
+    );
   }
 
   if (options.repo && looksLikeLocalRepo(options.repo)) {
