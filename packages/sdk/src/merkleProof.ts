@@ -9,7 +9,7 @@ import {
   hexToBytes,
 } from './bytes.js';
 import { SplitStreamError } from './errors.js';
-import { findManifestEntry, type Manifest, type ManifestEntry } from './types.js';
+import { findManifestEntry, type CycleId, type Manifest, type ManifestEntry } from './types.js';
 
 /**
  * Client-side Merkle reconstruction for `credit_claim` proofs.
@@ -73,7 +73,7 @@ export interface MerkleTree {
 
 /** Everything the CLI needs to sign a `credit_claim` for one contributor. */
 export interface ClaimProof {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Address whose leaf this proof is for. */
   readonly contributor: string;
   readonly github: string;

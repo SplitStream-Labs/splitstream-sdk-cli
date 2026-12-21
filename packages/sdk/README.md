@@ -71,7 +71,7 @@ Reads are read-only simulations. They need no funded account.
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above both liabilities — the most a sweep can move |
 
-Cycle ids are `u64` on-chain and the client encodes them that way. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
+Cycle ids are `u64` on-chain and the client accepts `number | bigint`, encoding them as `u64`. Use a `bigint` for an id above `Number.MAX_SAFE_INTEGER`; `parseManifest` returns a `bigint` for such ids. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
 
 ### Unsigned transactions
 
