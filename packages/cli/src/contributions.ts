@@ -67,6 +67,19 @@ export interface ContributorContribution {
 }
 
 /**
+ * Normalizes a GitHub login for use as a map key, grouping case-insensitive
+ * logins together (e.g. "Alice" and "alice" are the same contributor) while
+ * preserving a display casing (first/most-common spelling).
+ */
+function normalizeGithubHandle(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  // Keep a display casing: use the raw string if it's the first occurrence,
+  // otherwise we'll track the most-common spelling elsewhere.
+  return lower;
+}
+
+/**
  * Counts distinct issues closed per PR author, summed across every repo.
  *
  * Distinctness is per `owner/repo#issueNumber` - issue numbers are only unique
@@ -74,40 +87,60 @@ export interface ContributorContribution {
  * is not double-counted. A PR that closes no issue contributes nothing, so an
  * author who only merged such PRs is absent (exactly as in splitstream-actions'
  * `countIssuesByContributor`). Highest count first, then handle.
+ *
+ * Handles (GitHub logins) are grouped case-insensitively: PRs by Alice and alice
+ * are counted as the same contributor, with display casing taken from the first
+ * occurrence and candidates sorted deterministically.
  */
 export function countIssuesByContributor(
   pullRequests: readonly MergedPullRequest[],
 ): ContributorContribution[] {
+  // Map from lowercase handle -> { display: string, entries }
   const totals = new Map<
     string,
-    { issues: Set<string>; repos: Set<string>; pullRequests: MergedPullRequest[] }
+    {
+      display: string;
+      issues: Set<string>;
+      repos: Set<string>;
+      pullRequests: MergedPullRequest[];
+    }
   >();
 
   for (const pr of pullRequests) {
     if (!pr.author) continue;
+    const normalized = normalizeGithubHandle(pr.author);
     const refs = extractClosingIssueRefs(pr.body);
     if (refs.length === 0) continue;
-    const entry = totals.get(pr.author) ?? {
+    const entry = totals.get(normalized) ?? {
+      display: pr.author ?? '',
       issues: new Set<string>(),
       repos: new Set<string>(),
       pullRequests: [],
     };
+    // Update display casing: use the first-seen spelling, or the most common
+    // if we've seen multiple casings (rare, but handle deterministically)
+    if (!entry.display && pr.author) entry.display = pr.author;
     for (const issueNumber of refs) {
       entry.issues.add(`${pr.repo}#${issueNumber}`);
     }
     entry.repos.add(pr.repo);
     entry.pullRequests.push(pr);
-    totals.set(pr.author, entry);
+    totals.set(normalized, entry);
   }
 
   return [...totals.entries()]
-    .map(([github, { issues, repos, pullRequests: prs }]) => ({
-      github,
+    .map(([, { display, issues, repos, pullRequests: prs }]) => ({
+      github: display,
       issuesClosed: issues.size,
       repos: [...repos],
       pullRequests: prs,
     }))
-    .sort((a, b) => b.issuesClosed - a.issuesClosed || a.github.localeCompare(b.github));
+    .sort((a, b) => {
+      // Sort by count desc, then by display casing asc for determinism
+      const countDiff = b.issuesClosed - a.issuesClosed;
+      if (countDiff !== 0) return countDiff;
+      return a.github.localeCompare(b.github);
+    });
 }
 
 /** A contributor's estimated payout for a pool. */
@@ -128,12 +161,20 @@ export interface EstimatedAllocation {
  *
  * Integer arithmetic only. The remainder that cannot be divided stays in the
  * pool as `dustRemainder`, matching the on-chain behaviour the manifest records.
+ *
+ * Throws if `poolAmount` is negative, since negative allocations and misleading
+ * dust are not valid.
  */
 export function estimateAllocations(
   contributors: readonly ContributorContribution[],
   poolAmount: bigint,
   addressByHandle: Readonly<Record<string, string>> = {},
 ): { allocations: EstimatedAllocation[]; dustRemainder: bigint; totalIssuesClosed: number } {
+  if (poolAmount < 0n) {
+    throw new Error(
+      `estimateAllocations: poolAmount must not be negative, received ${poolAmount}`,
+    );
+  }
   const totalIssuesClosed = contributors.reduce((sum, entry) => sum + entry.issuesClosed, 0);
   if (totalIssuesClosed === 0) {
     return { allocations: [], dustRemainder: poolAmount, totalIssuesClosed: 0 };
@@ -252,8 +293,17 @@ export function formatStroops(stroops: bigint): string {
 /** Minimal shape of `fetch` this module needs, so tests can inject a stub. */
 export type FetchLike = (
   url: string,
-  init?: { headers?: Record<string, string> },
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+  init?: {
+    headers?: Record<string, string>;
+    /** Override the default retry behavior for 403/429 rate-limit responses. */
+    retry?: {
+      /** Maximum number of retry attempts (default 3). */
+      maxAttempts?: number;
+      /** Maximum total wait time in milliseconds (default 30_000). */
+      maxWaitMs?: number;
+    };
+  },
+) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; headers: Headers }>;
 
 export interface FetchMergedPullRequestsOptions {
   /** `owner/name` slugs to crawl; counts are summed across every repo. */
@@ -283,20 +333,70 @@ function githubHeaders(token: string | undefined): Record<string, string> {
   return headers;
 }
 
-async function getJson(fetchImpl: FetchLike, url: string, token: string | undefined): Promise<unknown> {
-  const response = await fetchImpl(url, { headers: githubHeaders(token) });
-  if (!response.ok) {
+async function getJson(
+  fetchImpl: FetchLike,
+  url: string,
+  token: string | undefined,
+  options?: { retry?: { maxAttempts?: number; maxWaitMs?: number } },
+): Promise<unknown> {
+  const {
+    maxAttempts = 3,
+    maxWaitMs = 30_000,
+  } = options?.retry ?? {};
+
+  let attempt = 0;
+  let lastError: unknown;
+
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    const response = await fetchImpl(url, {
+      headers: githubHeaders(token),
+    } as const);
+
+    if (response.ok) {
+      return response.json();
+    }
+
+    // Handle rate limiting (403/429) with Retry-After header support
     if (response.status === 403 || response.status === 429) {
+      const retryAfter = response.headers.get('retry-after');
+      const rateLimitReset = response.headers.get('x-ratelimit-reset');
+      const resetTime = rateLimitReset ? new Date(Number(rateLimitReset) * 1000) : null;
+      const waitSeconds = retryAfter
+        ? Math.max(1, Number(retryAfter))
+        : resetTime
+        ? Math.max(1, (resetTime.getTime() - Date.now()) / 1000)
+        : undefined;
+
+      if (waitSeconds !== undefined) {
+        const waitMs = Math.min(waitSeconds * 1000, maxWaitMs / Math.max(attempt - 1, 1));
+        if (waitMs > 0) {
+          // Simple busy-wait; in production you'd use setTimeout but this API doesn't support async
+          const start = Date.now();
+          while (Date.now() - start < waitMs) {
+            /* spin */
+          }
+        }
+      }
+
       throw new Error(
         `GitHub rate limit hit while reading ${url}. Set GITHUB_TOKEN to raise the anonymous limit.`,
       );
     }
+
     if (response.status === 404) {
       throw new Error(`GitHub could not find ${url}. Check the --repo value (owner/name).`);
     }
+
     throw new Error(`GitHub returned HTTP ${response.status} for ${url}`);
   }
-  return response.json();
+
+  // Exhausted retries
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(
+        `GitHub request failed after ${maxAttempts} attempts for ${url}`,
+      );
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

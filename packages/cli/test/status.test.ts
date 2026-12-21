@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -95,6 +95,24 @@ describe('resolveCycleIds', () => {
 });
 
 describe('collectStatus', () => {
+  it('authenticates private manifests without including the token in status output', async () => {
+    const token = 'status-private-token';
+    const json = readFileSync(writeManifestFile({ cycleId: 3 }), 'utf8');
+    const fetch = vi.fn(async () => ({ ok: true, status: 200, text: async () => json }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const result = await collectStatus(fakeClient(), { cycle: '3', repo: 'owner/private' }, META, process.cwd(), token);
+      expect(result.manifest?.cycleId).toBe(3);
+      expect(fetch).toHaveBeenCalledWith(
+        'https://api.github.com/repos/owner/private/contents/manifests/cycle-3.json?ref=main',
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }),
+      );
+      expect(serializeStatus(result)).not.toContain(token);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows the maintainer aggregate, including the last manifest summary', async () => {
     const flags: StatusFlags = { cycles: '2', cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
     const result = await collectStatus(fakeClient(), flags, META);

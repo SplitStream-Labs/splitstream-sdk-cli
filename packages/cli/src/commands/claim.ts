@@ -48,6 +48,7 @@ export interface ClaimFlags {
   ref?: string;
   contributor?: string;
   wallet?: string;
+  dryRun?: boolean;
   yes?: boolean;
   force?: boolean;
   withdraw?: boolean;
@@ -58,6 +59,7 @@ export interface ClaimFlags {
   vault?: string;
   token?: string;
   derivationPath?: string;
+  configPath?: string;
 }
 
 /** Everything the claim flow decided, for printing and for tests. */
@@ -157,12 +159,19 @@ export async function resolveClaimant(options: {
   explicit?: string;
   devSecretKey?: string;
   walletKind?: WalletKind;
+  dryRun?: boolean;
   networkPassphrase: string;
   derivationPath?: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
-  if (options.walletKind !== 'hardware' && options.devSecretKey) {
+  if (options.dryRun && !options.devSecretKey) {
+    throw new Error(
+      '--dry-run needs --contributor <address|handle> or SPLITSTREAM_DEV_SECRET_KEY',
+    );
+  }
+
+  if ((options.dryRun || options.walletKind !== 'hardware') && options.devSecretKey) {
     const { createLocalSigner } = await import('../wallet.js');
     const signer = createLocalSigner(options.devSecretKey, options.networkPassphrase);
     return signer.getPublicKey();
@@ -264,6 +273,7 @@ async function executeClaim(
 
   const config = loadConfig({
     verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
@@ -280,12 +290,14 @@ async function executeClaim(
     ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
     ...(flags.repo ? { repo: flags.repo } : {}),
     ...(flags.ref ? { gitRef: flags.ref } : {}),
+    ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
     ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
   });
@@ -348,6 +360,7 @@ async function executeClaim(
         ['contributor', `${truncateAddress(plan.contributor)} (+${plan.github})`],
         ['amount', `${formatTokenAmount(plan.amount, plan.tokenDecimals)} tokens`],
         ['manifest', plan.manifestSource],
+        ['proof length', `${plan.proof.length} nodes`],
         ['recomputed root', plan.computedRoot],
         ['manifest root', plan.manifestRoot],
         ['root check', plan.rootMatches ? 'matches' : 'MISMATCH'],
@@ -410,6 +423,11 @@ async function executeClaim(
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
         'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
+  }
+
+  if (flags.dryRun === true) {
+    log(note('\nDry run complete; no wallet or transaction was touched.\n'));
+    return;
   }
 
   const walletKind =
@@ -510,7 +528,12 @@ export function registerClaimCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: ClaimFlags) => {
-      await runClaim(options);
+    .action(async (options: ClaimFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      await runClaim({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
     });
 }

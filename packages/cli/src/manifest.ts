@@ -23,6 +23,7 @@ export class ManifestNotFoundError extends Error {
 /** Minimal text-fetch shape, injectable for tests. */
 export type FetchTextLike = (
   url: string,
+  init?: { headers: Record<string, string>; redirect: 'error' },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
 export interface LoadManifestOptions {
@@ -35,6 +36,8 @@ export interface LoadManifestOptions {
   /** Git ref to read from on a remote repository. */
   gitRef?: string;
   fetchImpl?: FetchTextLike;
+  /** Optional GitHub token with contents-read access for private manifests. */
+  githubToken?: string;
 }
 
 export interface LoadedManifest {
@@ -52,17 +55,18 @@ export interface LoadedManifest {
  */
 export function discoverManifestCycleIds(cwd: string = process.cwd()): CycleId[] {
   const directory = join(cwd, MANIFEST_DIRECTORY);
-  if (!isDirectory(directory)) return [];
   try {
-    return readdirSync(directory)
-      .map((name) => /^cycle-(\d+)\.json$/.exec(name)?.[1] ?? /^(\d+)\.json$/.exec(name)?.[1])
+    const ids = readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => /^cycle-(\d+)\.json$/.exec(entry.name)?.[1] ?? /^(\d+)\.json$/.exec(entry.name)?.[1])
       .filter((value): value is string => value !== undefined)
-      .map((value) => BigInt(value))
-      .filter((value) => value <= U64_MAX)
-      .sort(compareCycleIds)
-      .map(cycleIdFromBigInt);
-  } catch {
-    return [];
+      .map((value) => Number.parseInt(value, 10))
+      .filter((value) => Number.isInteger(value));
+    return [...new Set(ids)].sort((a, b) => a - b);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    throw error;
   }
 }
 
@@ -158,24 +162,39 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
 
   if (options.repo) {
     const ref = options.gitRef ?? 'main';
-    const url = `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
+    const token = options.githubToken;
+    const url = token
+      ? `https://api.github.com/repos/${options.repo}/contents/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json?ref=${encodeURIComponent(ref)}`
+      : `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
     const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchTextLike);
     if (typeof fetchImpl !== 'function') {
       throw new Error('no fetch implementation available; pass --manifest <path> instead');
     }
     let response: Awaited<ReturnType<FetchTextLike>>;
     try {
-      response = await fetchImpl(url);
+      response = token
+        ? await fetchImpl(url, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github.raw+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+            },
+            redirect: 'error',
+          })
+        : await fetchImpl(url);
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
       throw new Error(
-        `could not reach GitHub for ${url}: ${error instanceof Error ? error.message : String(error)}`,
+        `could not reach GitHub for ${url}: ${token ? detail.split(token).join('[REDACTED]') : detail}`,
       );
     }
     if (!response.ok) {
-      const message =
-        `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.`;
-      if (response.status === 404) throw new ManifestNotFoundError(message);
-      throw new Error(message);
+      throw new ManifestNotFoundError(
+        `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.` +
+          ([401, 403, 404].includes(response.status)
+            ? ' Private repositories require a GITHUB_TOKEN with Contents: read access.'
+            : ''),
+      );
     }
     // The body can only be read once: keep the text and hand the same string to
     // both the parser and the caller (a second `response.text()` rejects with

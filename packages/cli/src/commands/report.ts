@@ -1,6 +1,7 @@
 import { SplitStreamClient, type CycleId } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
@@ -28,30 +29,10 @@ export interface ReportFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  configPath?: string;
 }
 
-/** Runs `fn` over `items` with a bounded number of in-flight promises. */
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  const workerCount = Math.max(1, Math.min(limit, items.length));
-
-  const workers = Array.from({ length: workerCount }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= items.length) return;
-      results[index] = await fn(items[index] as T, index);
-    }
-  });
-
-  await Promise.all(workers);
-  return results;
-}
+export { mapWithConcurrency } from '../concurrency.js';
 
 function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
@@ -71,6 +52,7 @@ export async function runReport(
 ): Promise<{ path: string | null; content: string }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
@@ -84,6 +66,7 @@ export async function runReport(
     ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
     ...(flags.repo ? { repo: flags.repo } : {}),
     ...(flags.ref ? { gitRef: flags.ref } : {}),
+    ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
   const client = deps.client ?? new SplitStreamClient(chain);
@@ -185,8 +168,13 @@ export function registerReportCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: ReportFlags) => {
-      const result = await runReport(options);
+    .action(async (options: ReportFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runReport({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (result.path === null) {
         process.stdout.write(result.content);
         return;

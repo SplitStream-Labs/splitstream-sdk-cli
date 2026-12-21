@@ -34,6 +34,10 @@ runs it and the claims it is asked to sign.
 4. The local testnet key is labelled **INSECURE, testnet-only** wherever it is
    shown. Treat it as a throwaway.
 
+## Hardware signature validation
+
+Before attaching a Ledger response to an envelope, the CLI verifies its Ed25519 signature against the expected public key and the hash of the transaction's signature base. This is the same message signed by Stellar's `Transaction.sign`. A wrong key, altered transaction, or corrupted signature fails locally without adding a signature; the transport is still closed.
+
 ## Malicious or malformed manifests
 
 The manifest is the main untrusted input. Two independent defences apply:
