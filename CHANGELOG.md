@@ -4,6 +4,22 @@ All notable changes to `@splitstream/sdk` and `splitstream-cli` are recorded her
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **`percentOf` validates `digits`.** It now throws a clear `Error` when
+  `digits` is not an integer between 0 and 38, instead of a raw `RangeError`
+  from `BigInt` or a misleading "token decimals" message.
+
+### Added
+
+- Edge-case tests for `percentOf`, the byte helpers (`bytesToBase64`,
+  `i128ToBytes`/`bytesToI128`, `hexToBytes`), and a snapshot of the
+  `VAULT_METHODS`/`TOKEN_METHODS` entrypoint names checked against every
+  client method.
+- Dependabot configuration for the npm workspace and GitHub Actions.
+
 ## [0.2.0] - 2026-11-28
 
 This release rebases both packages on the currently deployed `splitstream-core`

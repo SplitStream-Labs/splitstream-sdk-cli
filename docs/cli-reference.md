@@ -61,6 +61,7 @@ closed, estimates the pro-rata payout, and estimates the cost of the eventual
 | `--map <path>` | — | JSON map of GitHub handle → Stellar address |
 | `--max-prs <n>` | `300` | Maximum merged pull requests to consider |
 | `--json` | off | Print the result as JSON instead of a table |
+| `--explain` | off | Print JSON with per-contributor PR and closing-issue provenance |
 
 `--repo` may be repeated or take several values (`--repo a/b c/d`). With no
 `--repo` at all, the `origin` remote of the working directory is used, and the
@@ -69,6 +70,11 @@ command fails with a clear message if it cannot determine one.
 `--cycle` must be a non-negative integer, `--max-prs` a positive integer, and
 `--since` a valid ISO 8601 timestamp; anything else is rejected before any
 network call.
+
+`--explain` prints JSON and adds a `provenance` array. Each contributor item contains
+`github`, `repos`, and `pullRequests`; each pull request includes its `repo`,
+`number`, `url`, `author`, and `closingIssues` (issue `number` and GitHub `url`).
+Without `--explain`, the JSON schema is unchanged.
 
 ## `splitstream status`
 
@@ -113,6 +119,7 @@ transactions.
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
+| `--json` | off | Print one JSON result on stdout; non-interactive, requires `--yes` |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
@@ -141,7 +148,7 @@ Generates the per-cycle markdown transparency report.
 | `--manifest <path>` | — | Manifest file for the cycle |
 | `--repo <owner/name>` | — | Repository to fetch the manifest from |
 | `--ref <ref>` | `main` | Git ref to read manifests from |
-| `--out <path>` | `SPLITSTREAM_REPORT.md` | Output path |
+| `--out <path>` | `SPLITSTREAM_REPORT.md` | Output path; missing parent directories are created and the file is written atomically |
 | `--concurrency <n>` | `5` | Parallel contract reads, 1–20 |
 | `--stdout` | off | Print the report instead of writing it to disk |
 | `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
