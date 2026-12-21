@@ -74,6 +74,7 @@ export {
   hashPair,
   manifestToLeafInputs,
   merkleLeaf,
+  merkleProofAtIndex,
   merkleProofForLeaf,
   verifyMerkleProof,
   type ClaimProof,

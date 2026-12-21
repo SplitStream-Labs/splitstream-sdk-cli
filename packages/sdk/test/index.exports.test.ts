@@ -46,6 +46,7 @@ const EXPECTED_EXPORTS = [
   'hashPair',
   'manifestToLeafInputs',
   'merkleLeaf',
+  'merkleProofAtIndex',
   'merkleProofForLeaf',
   'verifyMerkleProof',
   // xdr
