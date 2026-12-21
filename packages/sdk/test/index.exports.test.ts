@@ -13,11 +13,13 @@ const EXPECTED_EXPORTS = [
   // types
   'CLAIM_CHALLENGE_WINDOW_SECS',
   'ManifestParseError',
+  'U64_MAX',
   'findManifestEntry',
   'isClaimWindowOpen',
   'isValidContractId',
   'isValidRpcUrl',
   'isValidStellarAddress',
+  'normalizeCycleId',
   'parseCycleInfo',
   'parseManifest',
   'parseVesting',
@@ -45,6 +47,7 @@ const EXPECTED_EXPORTS = [
   'hashPair',
   'manifestToLeafInputs',
   'merkleLeaf',
+  'merkleProofAtIndex',
   'merkleProofForLeaf',
   'verifyMerkleProof',
   // xdr

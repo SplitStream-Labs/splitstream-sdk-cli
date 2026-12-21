@@ -1,12 +1,13 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
+import { SplitStreamClient, type CycleId, type CycleInfo } from '@splitstream/sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectStatus,
+  cycleStatusText,
   resolveCycleIds,
   serializeStatus,
   type StatusFlags,
@@ -86,9 +87,57 @@ describe('resolveCycleIds', () => {
     expect(() => resolveCycleIds({ cycles: '0' })).toThrow(/between 1 and 200/);
     expect(() => resolveCycleIds({ cycles: '1000' })).toThrow(/between 1 and 200/);
   });
+
+  it('preserves a cycle id above Number.MAX_SAFE_INTEGER', () => {
+    expect(resolveCycleIds({ cycle: '18446744073709551615' })).toEqual([
+      18_446_744_073_709_551_615n,
+    ]);
+    expect(() => resolveCycleIds({ cycle: '18446744073709551616' })).toThrow(/u64/);
+  });
+});
+
+describe('cycleStatusText', () => {
+  it('marks a replaced root inside the challenge window and keeps its opens timestamp', () => {
+    const cycle = {
+      cycleId: 3,
+      info: { ...INFO_3, replaced: true, claimsOpenAt: 4_102_444_800n },
+      hasClaimed: null,
+    };
+    expect(cycleStatusText(cycle)).toBe(
+      'replaced; challenge window (opens 2100-01-01T00:00:00.000Z)',
+    );
+  });
+
+  it('marks a replaced root after the challenge window', () => {
+    const cycle = {
+      cycleId: 3,
+      info: { ...INFO_3, replaced: true },
+      hasClaimed: null,
+    };
+    expect(cycleStatusText(cycle)).toBe('replaced; claims open');
+    expect(cycleStatusText({ ...cycle, info: INFO_3 })).toBe('claims open');
+  });
 });
 
 describe('collectStatus', () => {
+  it('authenticates private manifests without including the token in status output', async () => {
+    const token = 'status-private-token';
+    const json = readFileSync(writeManifestFile({ cycleId: 3 }), 'utf8');
+    const fetch = vi.fn(async () => ({ ok: true, status: 200, text: async () => json }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const result = await collectStatus(fakeClient(), { cycle: '3', repo: 'owner/private' }, META, process.cwd(), token);
+      expect(result.manifest?.cycleId).toBe(3);
+      expect(fetch).toHaveBeenCalledWith(
+        'https://api.github.com/repos/owner/private/contents/manifests/cycle-3.json?ref=main',
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }),
+      );
+      expect(serializeStatus(result)).not.toContain(token);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows the maintainer aggregate, including the last manifest summary', async () => {
     const flags: StatusFlags = { cycles: '2', cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
     const result = await collectStatus(fakeClient(), flags, META);
@@ -229,5 +278,28 @@ describe('serializeStatus', () => {
     const vesting = contributor.vesting as Record<string, unknown>;
     expect(vesting.total).toBe('10000000');
     expect(vesting.claimed).toBe('1000000');
+  });
+
+  it('serializes a bigint cycle id as a decimal string', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    const client = fakeClient({
+      getCycleInfo: async (cycleId: CycleId) =>
+        cycleId === large ? { ...INFO_3, cycleId } : null,
+      hasClaimed: async () => false,
+    });
+
+    const result = await collectStatus(
+      client,
+      { cycle: large.toString(), contributor: ADDRESS_A },
+      META,
+    );
+    expect(result.cycles[0]?.cycleId).toBe(large);
+
+    const parsed = JSON.parse(serializeStatus(result)) as {
+      cycles: Array<{ cycleId: unknown }>;
+      contributor: { pendingCycles: unknown[] };
+    };
+    expect(parsed.cycles[0]?.cycleId).toBe(large.toString());
+    expect(parsed.contributor.pendingCycles).toEqual([large.toString()]);
   });
 });

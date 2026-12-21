@@ -4,6 +4,7 @@ import {
   formatTokenAmount,
   isClaimWindowOpen,
   truncateAddress,
+  type CycleId,
   type CycleInfo,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
@@ -17,6 +18,7 @@ import {
   requireChainConfig,
   type ChainConfig,
 } from '../config.js';
+import { cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
@@ -46,6 +48,7 @@ export interface ClaimFlags {
   ref?: string;
   contributor?: string;
   wallet?: string;
+  dryRun?: boolean;
   yes?: boolean;
   force?: boolean;
   withdraw?: boolean;
@@ -57,6 +60,7 @@ export interface ClaimFlags {
   token?: string;
   skipNetworkCheck?: boolean;
   derivationPath?: string;
+  configPath?: string;
 }
 
 /** Everything the claim flow decided, for printing and for tests. */
@@ -64,7 +68,7 @@ export interface ClaimPlan {
   readonly chain: ChainConfig;
   readonly contributor: string;
   readonly github: string;
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly amount: bigint;
   readonly tokenDecimals: number;
   readonly proof: readonly string[];
@@ -87,7 +91,8 @@ export interface ClaimJsonResult {
   readonly status: 'success' | 'refused' | 'already_claimed' | 'error';
   readonly plan: {
     readonly network: string;
-    readonly cycleId: number;
+    /** Decimal string when the id exceeds Number.MAX_SAFE_INTEGER. */
+    readonly cycleId: number | string;
     readonly contributor: string;
     readonly github: string;
     readonly amount: string;
@@ -125,15 +130,11 @@ class ClaimRefusal extends Error {
   }
 }
 
-function parseCycleId(value: string | undefined): number {
+function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required; there is no way to guess which cycle to claim');
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseCycleIdArg(value);
 }
 
 function parseWalletKind(value: string | undefined): WalletKind | undefined {
@@ -159,12 +160,19 @@ export async function resolveClaimant(options: {
   explicit?: string;
   devSecretKey?: string;
   walletKind?: WalletKind;
+  dryRun?: boolean;
   networkPassphrase: string;
   derivationPath?: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
-  if (options.walletKind !== 'hardware' && options.devSecretKey) {
+  if (options.dryRun && !options.devSecretKey) {
+    throw new Error(
+      '--dry-run needs --contributor <address|handle> or SPLITSTREAM_DEV_SECRET_KEY',
+    );
+  }
+
+  if ((options.dryRun || options.walletKind !== 'hardware') && options.devSecretKey) {
     const { createLocalSigner } = await import('../wallet.js');
     const signer = createLocalSigner(options.devSecretKey, options.networkPassphrase);
     return signer.getPublicKey();
@@ -266,6 +274,7 @@ async function executeClaim(
 
   const config = loadConfig({
     verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
@@ -283,12 +292,14 @@ async function executeClaim(
     ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
     ...(flags.repo ? { repo: flags.repo } : {}),
     ...(flags.ref ? { gitRef: flags.ref } : {}),
+    ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
     ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
   });
@@ -332,7 +343,7 @@ async function executeClaim(
 
   state.plan = {
     network: networkLabel(chain.networkPassphrase),
-    cycleId: plan.cycleId,
+    cycleId: cycleIdToJson(plan.cycleId),
     contributor: plan.contributor,
     github: plan.github,
     amount: plan.amount.toString(),
@@ -356,6 +367,7 @@ async function executeClaim(
         ['contributor', `${truncateAddress(plan.contributor)} (+${plan.github})`],
         ['amount', `${formatTokenAmount(plan.amount, plan.tokenDecimals)} tokens`],
         ['manifest', plan.manifestSource],
+        ['proof length', `${plan.proof.length} nodes`],
         ['recomputed root', plan.computedRoot],
         ['manifest root', plan.manifestRoot],
         ['root check', plan.rootMatches ? 'matches' : 'MISMATCH'],
@@ -418,6 +430,11 @@ async function executeClaim(
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
         'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
+  }
+
+  if (flags.dryRun === true) {
+    log(note('\nDry run complete; no wallet or transaction was touched.\n'));
+    return;
   }
 
   const walletKind =
@@ -519,7 +536,12 @@ export function registerClaimCommand(program: Command): void {
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
     .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
-    .action(async (options: ClaimFlags) => {
-      await runClaim(options);
+    .action(async (options: ClaimFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      await runClaim({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
     });
 }

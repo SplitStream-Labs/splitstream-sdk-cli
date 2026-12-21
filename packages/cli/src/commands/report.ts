@@ -1,7 +1,9 @@
-import { SplitStreamClient } from '@splitstream/sdk';
+import { SplitStreamClient, type CycleId } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
+import { parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
 import {
@@ -28,6 +30,7 @@ export interface ReportFlags {
   vault?: string;
   token?: string;
   skipNetworkCheck?: boolean;
+  configPath?: string;
 }
 
 /** Injectable pieces of the report flow, so the command is testable end to end. */
@@ -47,38 +50,13 @@ async function readTokenSymbolOptional(client: SplitStreamClient): Promise<strin
   }
 }
 
-/** Runs `fn` over `items` with a bounded number of in-flight promises. */
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  const workerCount = Math.max(1, Math.min(limit, items.length));
+export { mapWithConcurrency } from '../concurrency.js';
 
-  const workers = Array.from({ length: workerCount }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= items.length) return;
-      results[index] = await fn(items[index] as T, index);
-    }
-  });
-
-  await Promise.all(workers);
-  return results;
-}
-
-function parseCycleId(value: string | undefined): number {
+function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required to generate a report');
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseCycleIdArg(value);
 }
 
 export async function runReport(
@@ -87,6 +65,7 @@ export async function runReport(
 ): Promise<{ path: string | null; content: string }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
@@ -101,6 +80,7 @@ export async function runReport(
     ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
     ...(flags.repo ? { repo: flags.repo } : {}),
     ...(flags.ref ? { gitRef: flags.ref } : {}),
+    ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
   const client =
@@ -213,8 +193,13 @@ export function registerReportCommand(program: Command): void {
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
     .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
-    .action(async (options: ReportFlags) => {
-      const result = await runReport(options);
+    .action(async (options: ReportFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runReport({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (result.path === null) {
         process.stdout.write(result.content);
         return;

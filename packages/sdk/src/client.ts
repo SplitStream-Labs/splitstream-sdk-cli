@@ -12,8 +12,10 @@ import {
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
 import {
   isValidRpcUrl,
+  normalizeCycleId,
   parseCycleInfo,
   parseVesting,
+  type CycleId,
   type CycleInfo,
   type VestingInfo,
 } from './types.js';
@@ -67,6 +69,8 @@ export interface SplitStreamClientOptions {
    * should leave this unset so the client builds its own from `rpcUrl`.
    */
   server?: rpc.Server;
+  /** Options passed to `rpc.Server` when the client constructs its own server. */
+  serverOptions?: rpc.Server.Options;
   /** Poll interval while waiting for a submitted transaction. Default 2000ms. */
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
@@ -79,6 +83,22 @@ export interface SplitStreamClientOptions {
    * endpoints that do not expose `getNetwork()`.
    */
   verifyNetwork?: boolean;
+  /** Submission attempts, including the first. Default 3. */
+  submitRetryAttempts?: number;
+  /** Base delay for the bounded exponential backoff between retries. Default 500ms. */
+  submitRetryBaseDelayMs?: number;
+  /** Upper bound on any single retry delay. Default 8000ms. */
+  submitRetryMaxDelayMs?: number;
+  /**
+   * Test seam: replaces the timer used between submission retries. Production
+   * callers should leave this unset.
+   */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * Test seam: jitter source in `[0, 1]`. Production callers should leave this
+   * unset so `Math.random` is used.
+   */
+  random?: () => number;
 }
 
 /** Result of {@link SplitStreamClient.submitSigned}. */
@@ -90,12 +110,90 @@ export interface SubmittedTransaction {
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
 const DEFAULT_TRANSACTION_TIMEOUT_SECS = 30;
-const SUBMIT_RETRY_ATTEMPTS = 3;
+const MAX_TIMER_MS = 2_147_483_647;
+const DEFAULT_SUBMIT_RETRY_ATTEMPTS = 3;
+const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = 500;
+const DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS = 8_000;
+/** Jittered delays stay within 50%-100% of the exponential step. */
+const RETRY_JITTER_FLOOR = 0.5;
+
+const RETRYABLE_TRANSPORT_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETRESET',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const NON_RETRYABLE_TRANSPORT_CODES = new Set([
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'ERR_INVALID_ARG_TYPE',
+  'ERR_INVALID_URL',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+const RETRYABLE_TRANSPORT_NAMES = new Set(['FetchError', 'NetworkError', 'TimeoutError']);
+
+const RETRYABLE_TRANSPORT_PATTERN =
+  /fetch failed|network (?:error|failure|request failed|is down)|socket hang up|connection (?:reset|refused|closed|terminated|error|failed)|econnreset|econnrefused|etimedout|eai_again|enotfound|epipe|timeout|timed out|temporar(?:il)?y unavailable|service unavailable|bad gateway|gateway time-?out|too many requests/i;
+
+const NON_RETRYABLE_TRANSPORT_PATTERN =
+  /decode|deserializ|malform|invalid|validation|unauthori[sz]ed|forbidden|not found|certificate|signature/i;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+function readStringProperty(value: object, key: 'code' | 'name'): string | undefined {
+  const candidate = (value as Record<string, unknown>)[key];
+  return typeof candidate === 'string' ? candidate : undefined;
+}
+
+/**
+ * Whether a thrown error is a transient transport failure worth retrying.
+ *
+ * Only explicitly recognised network failures are retryable. Decode,
+ * validation, authentication and other permanent errors propagate immediately.
+ */
+function isRetryableTransportError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 4 && current !== null && typeof current === 'object'; depth += 1) {
+    if (seen.has(current)) break;
+    seen.add(current);
+
+    if (current instanceof SplitStreamError) return false;
+
+    const code = readStringProperty(current, 'code')?.toUpperCase();
+    if (code !== undefined) {
+      if (NON_RETRYABLE_TRANSPORT_CODES.has(code)) return false;
+      if (RETRYABLE_TRANSPORT_CODES.has(code)) return true;
+    }
+
+    const name = readStringProperty(current, 'name');
+    if (name !== undefined && RETRYABLE_TRANSPORT_NAMES.has(name)) return true;
+
+    current = 'cause' in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+
+  const message = error instanceof Error ? error.message : String(error);
+  if (NON_RETRYABLE_TRANSPORT_PATTERN.test(message)) return false;
+  return RETRYABLE_TRANSPORT_PATTERN.test(message);
 }
 
 function requireNonEmpty(value: string | undefined, name: string): string {
@@ -125,11 +223,16 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
-function requirePositiveMs(value: number | undefined, fallback: number, name: string): number {
+function requirePollMs(value: unknown, name: string, fallback: number): number {
   if (value === undefined) return fallback;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > MAX_TIMER_MS
+  ) {
     throw new SplitStreamError(
-      `${name} must be a positive finite number of milliseconds, received ${String(value)}`,
+      `${name} must be a finite positive number of milliseconds no greater than ${MAX_TIMER_MS}, received ${String(value)}`,
     );
   }
   return value;
@@ -145,6 +248,18 @@ function requireTransactionTimeoutSecs(value: number | undefined): number {
   return value;
 }
 
+function requirePositiveInteger(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new SplitStreamError(`${name} must be a positive integer, received ${String(value)}`);
+  }
+  return value;
+}
+
+function clampUnitInterval(value: number): number {
+  if (!Number.isFinite(value)) return RETRY_JITTER_FLOOR;
+  return Math.min(1, Math.max(0, value));
+}
 /**
  * Typed client for the deployed splitstream-core vault.
  *
@@ -168,6 +283,11 @@ export class SplitStreamClient {
   private readonly pollTimeoutMs: number;
   private readonly shouldVerifyNetwork: boolean;
   private networkVerified: Promise<void> | null = null;
+  private readonly submitRetryAttempts: number;
+  private readonly submitRetryBaseDelayMs: number;
+  private readonly submitRetryMaxDelayMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
   /** All-zero account used as the source for read-only simulations. */
   private readonly simulationSource: string;
 
@@ -176,19 +296,22 @@ export class SplitStreamClient {
     this.networkPassphrase = requireNonEmpty(options.networkPassphrase, 'networkPassphrase');
     this.vaultContractId = requireContractId(options.vaultContractId, 'vaultContractId');
     this.tokenContractId = requireContractId(options.tokenContractId, 'tokenContractId');
-
-    this.server = options.server ?? new rpc.Server(this.rpcUrl);
+    this.server =
+      options.server ??
+      (options.serverOptions === undefined
+        ? new rpc.Server(this.rpcUrl)
+        : new rpc.Server(this.rpcUrl, options.serverOptions));
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
-    this.pollIntervalMs = requirePositiveMs(
+    this.pollIntervalMs = requirePollMs(
       options.pollIntervalMs,
-      DEFAULT_POLL_INTERVAL_MS,
       'pollIntervalMs',
+      DEFAULT_POLL_INTERVAL_MS,
     );
-    this.pollTimeoutMs = requirePositiveMs(
+    this.pollTimeoutMs = requirePollMs(
       options.pollTimeoutMs,
-      DEFAULT_POLL_TIMEOUT_MS,
       'pollTimeoutMs',
+      DEFAULT_POLL_TIMEOUT_MS,
     );
     if (this.pollTimeoutMs < this.pollIntervalMs) {
       throw new SplitStreamError(
@@ -197,6 +320,28 @@ export class SplitStreamClient {
     }
     this.transactionTimeoutSecs = requireTransactionTimeoutSecs(options.transactionTimeoutSecs);
     this.shouldVerifyNetwork = options.verifyNetwork ?? true;
+    this.submitRetryAttempts = requirePositiveInteger(
+      options.submitRetryAttempts,
+      DEFAULT_SUBMIT_RETRY_ATTEMPTS,
+      'submitRetryAttempts',
+    );
+    this.submitRetryBaseDelayMs = requirePollMs(
+      options.submitRetryBaseDelayMs,
+      'submitRetryBaseDelayMs',
+      DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS,
+    );
+    this.submitRetryMaxDelayMs = requirePollMs(
+      options.submitRetryMaxDelayMs,
+      'submitRetryMaxDelayMs',
+      DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS,
+    );
+    if (this.submitRetryMaxDelayMs < this.submitRetryBaseDelayMs) {
+      throw new SplitStreamError(
+        `submitRetryMaxDelayMs (${this.submitRetryMaxDelayMs}) must be greater than or equal to submitRetryBaseDelayMs (${this.submitRetryBaseDelayMs})`,
+      );
+    }
+    this.sleep = options.sleep ?? delay;
+    this.random = options.random ?? Math.random;
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 
@@ -295,7 +440,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.getBalance,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       `balance of ${contributor}`,
     );
     return scValToBigInt(retval, 'get_balance');
@@ -306,31 +451,37 @@ export class SplitStreamClient {
    *
    * `splitstream-core` exposes `get_cycle_info(u64) -> Option<CycleInfo>`; the
    * old `get_cycle_root` entrypoint does not exist on the deployed vault.
+   *
+   * `cycleId` is validated once and encoded as `u64`. Ids above
+   * `Number.MAX_SAFE_INTEGER` must be passed as a `bigint`; an unsafe `number`
+   * is rejected rather than silently rounded.
    */
-  async getCycleInfo(cycleId: number): Promise<CycleInfo | null> {
+  async getCycleInfo(cycleId: CycleId): Promise<CycleInfo | null> {
+    const id = normalizeCycleId(cycleId);
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.getCycleInfo,
-      [u64ToScVal(cycleId)],
-      `cycle ${cycleId} info`,
+      [u64ToScVal(id)],
+      `cycle ${id} info`,
     );
     if (isVoidScVal(retval)) return null;
     return parseCycleInfo(scValToNativeValue(retval), cycleId);
   }
 
   /** Published Merkle root for `cycleId`, lowercase hex, or `null` if unposted. */
-  async getCycleRoot(cycleId: number): Promise<string | null> {
+  async getCycleRoot(cycleId: CycleId): Promise<string | null> {
     return (await this.getCycleInfo(cycleId))?.root ?? null;
   }
 
   /** Whether `contributor` has already pulled their `cycleId` allocation. */
-  async hasClaimed(cycleId: number, contributor: string): Promise<boolean> {
+  async hasClaimed(cycleId: CycleId, contributor: string): Promise<boolean> {
     this.assertAddress(contributor, 'contributor');
+    const id = normalizeCycleId(cycleId);
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.hasClaimed,
-      [u64ToScVal(cycleId), addressToScVal(contributor)],
-      `claim status of ${contributor} for cycle ${cycleId}`,
+      [u64ToScVal(id), addressToScVal(contributor, 'contributor')],
+      `claim status of ${contributor} for cycle ${id}`,
     );
     return scValToBool(retval, 'has_claimed');
   }
@@ -341,7 +492,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.getVesting,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       `vesting schedule of ${contributor}`,
     );
     if (isVoidScVal(retval)) return null;
@@ -383,7 +534,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.token,
       TOKEN_METHODS.balance,
-      [addressToScVal(this.vaultContractId)],
+      [addressToScVal(this.vaultContractId, 'vaultContractId')],
       'vault token balance',
     );
     return scValToBigInt(retval, 'token.balance(vault)');
@@ -471,13 +622,14 @@ export class SplitStreamClient {
    * Builds the unsigned `credit_claim` transaction.
    *
    * @param contributor - address claiming; also the transaction source
-   * @param cycleId - cycle whose root the proof is for
+   * @param cycleId - cycle whose root the proof is for; validated and encoded
+   *   as `u64`, so ids above `Number.MAX_SAFE_INTEGER` must be `bigint`
    * @param amount - amount committed to in the leaf, base units
    * @param proof - sibling hashes, lowercase hex, from `merkleProof.ts`
    */
   async buildClaimTx(
     contributor: string,
-    cycleId: number,
+    cycleId: CycleId,
     amount: bigint,
     proof: readonly string[],
   ): Promise<Transaction> {
@@ -485,11 +637,12 @@ export class SplitStreamClient {
     if (amount < 0n) {
       throw new SplitStreamError(`claim amount must not be negative, received ${amount.toString()}`);
     }
+    const id = normalizeCycleId(cycleId);
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.creditClaim,
-      [addressToScVal(contributor), u64ToScVal(cycleId), i128ToScVal(amount), proofToScVal(proof)],
-      `credit_claim for cycle ${cycleId}`,
+      [addressToScVal(contributor, 'contributor'), u64ToScVal(id), i128ToScVal(amount), proofToScVal(proof)],
+      `credit_claim for cycle ${id}`,
     );
   }
 
@@ -499,7 +652,7 @@ export class SplitStreamClient {
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.withdraw,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       'withdraw',
     );
   }
@@ -510,7 +663,7 @@ export class SplitStreamClient {
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.claimVested,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       'claim_vested',
     );
   }
@@ -576,18 +729,26 @@ export class SplitStreamClient {
   private async sendWithRetry(
     transaction: Transaction | FeeBumpTransaction,
   ): Promise<rpc.Api.SendTransactionResponse> {
-    let last: rpc.Api.SendTransactionResponse | undefined;
+    let lastResponse: rpc.Api.SendTransactionResponse | undefined;
+    let lastTransportError: unknown;
 
-    for (let attempt = 1; attempt <= SUBMIT_RETRY_ATTEMPTS; attempt += 1) {
-      let sent: rpc.Api.SendTransactionResponse;
+    for (let attempt = 1; attempt <= this.submitRetryAttempts; attempt += 1) {
+      let sent: rpc.Api.SendTransactionResponse | undefined;
+      lastTransportError = undefined;
+
       try {
         sent = await this.server.sendTransaction(transaction);
       } catch (error) {
-        throw toSplitStreamError(error, 'submitting the signed transaction');
+        if (!isRetryableTransportError(error)) {
+          throw toSplitStreamError(error, 'submitting the signed transaction');
+        }
+        lastTransportError = error;
       }
 
-      if (sent.status !== 'TRY_AGAIN_LATER') {
-        if (sent.status === 'ERROR') {
+      if (sent !== undefined) {
+        if (sent.status === 'TRY_AGAIN_LATER') {
+          lastResponse = sent;
+        } else if (sent.status === 'ERROR') {
           const code = findContractErrorCode(sent.diagnosticEvents);
           if (code !== null) {
             throw contractError(code, 'submission', safeToXdr(sent.errorResult));
@@ -596,21 +757,35 @@ export class SplitStreamClient {
             'the network rejected the transaction before inclusion',
             { details: sent.errorResult ? safeToXdr(sent.errorResult) : `status=${sent.status}` },
           );
+        } else {
+          return sent;
         }
-        return sent;
       }
 
-      last = sent;
-      if (attempt < SUBMIT_RETRY_ATTEMPTS) {
-        await delay(this.pollIntervalMs);
+      if (attempt < this.submitRetryAttempts) {
+        await this.sleep(this.retryDelayMs(attempt));
       }
     }
 
+    if (lastTransportError !== undefined) {
+      throw toSplitStreamError(lastTransportError, 'submitting the signed transaction');
+    }
+
     throw new SplitStreamError(
-      `the RPC node kept answering TRY_AGAIN_LATER after ${SUBMIT_RETRY_ATTEMPTS} attempts; ` +
+      `the RPC node kept answering TRY_AGAIN_LATER after ${this.submitRetryAttempts} attempts; ` +
         'the network may be congested (or this transaction is not the next sequence number)',
-      { details: last ? `hash=${last.hash}` : undefined },
+      { details: lastResponse ? `hash=${lastResponse.hash}` : undefined },
     );
+  }
+
+  /** Bounded exponential backoff with jitter for the given failed attempt. */
+  private retryDelayMs(failedAttempt: number): number {
+    const exponential = Math.min(
+      this.submitRetryMaxDelayMs,
+      this.submitRetryBaseDelayMs * 2 ** (failedAttempt - 1),
+    );
+    const jitter = RETRY_JITTER_FLOOR + clampUnitInterval(this.random()) * (1 - RETRY_JITTER_FLOOR);
+    return Math.min(this.submitRetryMaxDelayMs, Math.round(exponential * jitter));
   }
 
   private assertAddress(address: string, name: string): void {
