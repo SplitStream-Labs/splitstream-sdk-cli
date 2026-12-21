@@ -33,8 +33,30 @@ const client = new SplitStreamClient({
 | `vaultContractId` | yes | Deployed vault contract id (`C...`) |
 | `tokenContractId` | yes | Payout token contract id (`C...`) |
 | `server` | no | Inject an already-constructed `rpc.Server` (a test seam) |
+| `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+
+`serverOptions` has the installed Stellar SDK's `rpc.Server.Options` type. It
+accepts `headers` (`Record<string, string>`), `timeout` (whole milliseconds per
+request; `0` or unset means no limit), and `allowHttp` (default `false`). For a
+private RPC endpoint, configure authentication and a request timeout like this:
+
+```ts
+const client = new SplitStreamClient({
+  rpcUrl: 'https://private-rpc.example.com',
+  networkPassphrase: process.env.SPLITSTREAM_NETWORK_PASSPHRASE!,
+  vaultContractId: process.env.SPLITSTREAM_VAULT_CONTRACT_ID!,
+  tokenContractId: process.env.SPLITSTREAM_TOKEN_CONTRACT_ID!,
+  serverOptions: {
+    headers: { Authorization: `Bearer ${process.env.RPC_TOKEN}` },
+    timeout: 10_000,
+  },
+});
+```
+
+Set `allowHttp: true` only for HTTP endpoints such as a local development node.
+These options apply only when `server` is not supplied.
 
 The constructor validates all four required values up front and throws
 `SplitStreamError` when one is missing or malformed, so a misconfigured client

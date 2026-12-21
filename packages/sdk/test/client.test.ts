@@ -134,6 +134,46 @@ function simulationError(error: string): rpc.Api.SimulateTransactionResponse {
 }
 
 describe('SplitStreamClient constructor', () => {
+  it('passes supported RPC server options to the constructed server', () => {
+    const serverOptions = {
+      headers: { Authorization: 'Bearer test-token', 'X-Request-Id': 'splitstream-test' },
+      timeout: 12_500,
+      allowHttp: true,
+    } satisfies rpc.Server.Options;
+
+    const subject = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'http://localhost:8000/soroban/rpc',
+      serverOptions,
+    });
+
+    expect(subject.server).toBeInstanceOf(rpc.Server);
+    expect(subject.server.serverURL.protocol).toBe('http:');
+    expect(subject.server.httpClient.defaults.headers).toMatchObject(serverOptions.headers);
+    expect(subject.server.httpClient.defaults.timeout).toBe(serverOptions.timeout);
+  });
+
+  it('constructs the default RPC server with only the URL when serverOptions is omitted', () => {
+    const subject = new SplitStreamClient(CONFIG);
+
+    expect(subject.server).toBeInstanceOf(rpc.Server);
+    expect(subject.server.serverURL.href).toBe(`${CONFIG.rpcUrl}/`);
+    expect(subject.server.httpClient.defaults.timeout).toBeUndefined();
+    expect(subject.server.httpClient.defaults.headers).not.toHaveProperty('Authorization');
+  });
+
+  it('keeps an injected server and does not construct another RPC server', () => {
+    const injectedServer = fakeServer({});
+    const subject = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'http://localhost:8000/soroban/rpc',
+      server: injectedServer,
+      serverOptions: { allowHttp: false },
+    });
+
+    expect(subject.server).toBe(injectedServer);
+  });
+
   it('accepts valid http and https rpcUrl values and trims surrounding whitespace', () => {
     const httpClient = new SplitStreamClient({
       ...CONFIG,
