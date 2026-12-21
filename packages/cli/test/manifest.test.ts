@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -209,6 +209,64 @@ describe('loadManifest remote branch', () => {
     );
     expect(error).not.toBeInstanceOf(ManifestNotFoundError);
     expect(message).toMatch(/could not reach GitHub.*ENOTFOUND/s);
+  });
+});
+
+describe('loadManifest remote --repo validation', () => {
+  it.each([
+    'owner name/repo',
+    'owner/na me',
+    'owner/repo/extra',
+    'owner/repo?tab=readme',
+    'owner/repo#readme',
+    'owner/repo%20name',
+    'owner/repo:tag',
+    'https://gitlab.com/owner/repo',
+    'owner',
+    '/owner/repo',
+    './missing/checkout',
+  ])('rejects invalid remote --repo %j before fetching', async (repo) => {
+    const remote = remoteFetch(fixtureManifestText(3));
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo, fetchImpl: remote.fetchImpl }),
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(message).toContain('--repo must look like "owner/name"');
+    expect(message).toContain(repo);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it('normalizes a GitHub URL to owner/name before building the fetch URL', async () => {
+    const remote = remoteFetch(fixtureManifestText(3));
+
+    const loaded = await loadManifest({
+      cycleId: 3,
+      repo: 'https://github.com/owner/name.git',
+      fetchImpl: remote.fetchImpl,
+    });
+
+    expect(remote.calls).toEqual([URL_FOR_CYCLE_3]);
+    expect(loaded.source).toBe(URL_FOR_CYCLE_3);
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
+  it('accepts an existing local checkout path that is not an owner/name slug', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'splitstream local repo '));
+    try {
+      mkdirSync(join(directory, 'manifests'), { recursive: true });
+      writeFileSync(join(directory, 'manifests', 'cycle-3.json'), fixtureManifestText(3), 'utf8');
+      const remote = remoteFetch('{}');
+
+      const loaded = await loadManifest({ cycleId: 3, repo: directory, fetchImpl: remote.fetchImpl });
+
+      expect(loaded.manifest.cycleId).toBe(3);
+      expect(loaded.source).toBe(join(directory, 'manifests', 'cycle-3.json'));
+      expect(remote.calls).toEqual([]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 

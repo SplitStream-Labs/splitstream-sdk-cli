@@ -464,6 +464,21 @@ export async function fetchMergedPullRequests(
   return merged.slice(0, maxPrs);
 }
 
+/**
+ * Shape of a normalized `owner/name` slug. Owners use alphanumerics and
+ * hyphens; repository names may also use `.` and `_`. URL metacharacters
+ * (`?`, `#`, `%`, `&`, `=`, etc.) are rejected so the slug can be embedded in
+ * a URL path without changing its meaning.
+ */
+const REPO_SLUG_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+
+function normalizeRepoSlug(owner: string | undefined, repo: string | undefined): string | null {
+  if (!owner || !repo) return null;
+  if (repo === '.' || repo === '..') return null;
+  const slug = `${owner}/${repo}`;
+  return REPO_SLUG_RE.test(slug) ? slug : null;
+}
+
 /** Extracts `owner/name` from any GitHub remote URL form. */
 export function parseRepoSlug(remoteUrl: string): string | null {
   const trimmed = remoteUrl.trim();
@@ -482,8 +497,7 @@ export function parseRepoSlug(remoteUrl: string): string | null {
     if (segments.length !== 2) return null;
     const owner = segments[0];
     const repo = segments[1]?.replace(/\.git$/i, '');
-    if (!owner || !repo) return null;
-    return `${owner}/${repo}`;
+    return normalizeRepoSlug(owner, repo);
   }
 
   const sshMatch =
@@ -492,13 +506,11 @@ export function parseRepoSlug(remoteUrl: string): string | null {
     );
   if (sshMatch?.[1] && sshMatch[2]) {
     const repo = sshMatch[2].replace(/\.git$/i, '');
-    if (!repo) return null;
-    return `${sshMatch[1]}/${repo}`;
+    return normalizeRepoSlug(sshMatch[1], repo);
   }
 
   const bareMatch = /^([^/\s:@]+)\/([^/\s:@]+)$/.exec(trimmed);
-  if (!bareMatch?.[1] || !bareMatch[2]) return null;
-  return `${bareMatch[1]}/${bareMatch[2]}`;
+  return normalizeRepoSlug(bareMatch?.[1], bareMatch?.[2]);
 }
 
 /** Best-effort `origin` remote of the current repository, or null. */
