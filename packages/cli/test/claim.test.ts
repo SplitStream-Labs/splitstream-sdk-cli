@@ -154,6 +154,22 @@ describe('runClaim', () => {
     expect(printed).toContain(`https://stellar.expert/explorer/testnet/tx/${HASH}`);
   });
 
+  it('keeps a bigint cycle id exact through the claim flow', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const large = 18_446_744_073_709_551_615n;
+    const manifest = writeManifestFile({ cycleId: large });
+    const { client, built } = fakeClient();
+    const output = captureStdout();
+
+    await runClaim(baseFlags(manifest, { cycle: large.toString(), withdraw: false }), {
+      client,
+      confirm: async () => true,
+    });
+
+    expect(built).toEqual(['credit_claim']);
+    expect(output()).toContain(`Claim cycle ${large}`);
+  });
+
   it('runs withdraw as a second, separately signed transaction when asked', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });

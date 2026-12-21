@@ -394,3 +394,58 @@ describe('readAddressMap', () => {
     expect(() => readAddressMap(badPath)).toThrow(/invalid Stellar address/);
   });
 });
+
+describe('runSimulate address-map errors', () => {
+  it('surfaces a missing address-map file with its path', async () => {
+    stubSimulationFetch({});
+
+    const root = mkdtempSync(join(tmpdir(), 'splitstream-simulate-missing-map-'));
+    const missing = join(root, 'missing.json');
+
+    try {
+      const error = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: [REPO],
+        map: missing,
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('expected missing address map to reject');
+      expect(error.message).toContain(missing);
+      expect(error.message).toMatch(/could not read address map/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces a malformed address-map file with its path', async () => {
+    stubSimulationFetch({});
+
+    const root = mkdtempSync(join(tmpdir(), 'splitstream-simulate-map-'));
+    const mapPath = join(root, 'broken.json');
+    writeFileSync(mapPath, '{not json', 'utf8');
+
+    try {
+      const error = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: [REPO],
+        map: mapPath,
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('expected malformed address map to reject');
+      expect(error.message).toContain(mapPath);
+      expect(error.message).toMatch(/not valid JSON/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
