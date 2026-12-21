@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectStatus,
@@ -173,7 +173,6 @@ describe('collectStatus', () => {
     expect(result.manifest).toBeNull();
     expect(result.manifestError).toMatch(/entries must be an array/);
   });
-
   it('falls back to null tokenSymbol when getTokenSymbol fails', async () => {
     const client = fakeClient({
       getTokenSymbol: async () => {
@@ -182,6 +181,27 @@ describe('collectStatus', () => {
     });
     const result = await collectStatus(client, { cycle: '3', repo: manifestDirectory([]) }, META);
     expect(result.tokenSymbol).toBeNull();
+  });
+
+  it('rejects an invalid --contributor address before making any RPC calls', async () => {
+    const spy = vi.fn();
+    const client = {
+      getTokenDecimals: spy,
+      getTokenSymbol: spy,
+      getReserveBalance: spy,
+      getTotalCredited: spy,
+      getVestingReserved: spy,
+      getAvailableFunds: spy,
+      getCycleInfo: spy,
+      hasClaimed: spy,
+      getBalance: spy,
+      getVesting: spy,
+    } as unknown as SplitStreamClient;
+
+    await expect(
+      collectStatus(client, { cycle: '3', contributor: 'GABC' }, META),
+    ).rejects.toThrow(/GABC/);
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 

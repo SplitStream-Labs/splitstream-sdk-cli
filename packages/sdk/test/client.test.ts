@@ -276,6 +276,16 @@ describe('SplitStreamClient constructor', () => {
         }),
     ).not.toThrow();
   });
+
+  it('defaults transactionTimeoutSecs to 30 and rejects invalid values', () => {
+    expect(client({}).transactionTimeoutSecs).toBe(30);
+    expect(client({}, { transactionTimeoutSecs: 120 }).transactionTimeoutSecs).toBe(120);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(SplitStreamError);
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(/transactionTimeoutSecs/);
+    }
+  });
 });
 
 describe('read methods', () => {
@@ -496,6 +506,35 @@ describe('buildClaimTx', () => {
 
     expect(await methodOf(await subject.buildWithdrawTx(CONTRIBUTOR))).toBe('withdraw');
     expect(await methodOf(await subject.buildClaimVestedTx(CONTRIBUTOR))).toBe('claim_vested');
+  });
+
+  it('applies configured transactionTimeoutSecs to built and simulated transactions', async () => {
+    vi.useFakeTimers();
+    const fixedMs = 1_700_000_000_000;
+    const fixedSecs = Math.floor(fixedMs / 1000);
+    vi.setSystemTime(fixedMs);
+    try {
+      const simulatedTimeBounds: Array<string | undefined> = [];
+      const subject = client(
+        {
+          getAccount: async () => new Account(CONTRIBUTOR, '7'),
+          simulateTransaction: async (tx) => {
+            simulatedTimeBounds.push('timeBounds' in tx ? tx.timeBounds?.maxTime : undefined);
+            return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+          },
+        },
+        { transactionTimeoutSecs: 120 },
+      );
+
+      await subject.getBalance(CONTRIBUTOR);
+      const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, 1_000n, ['00'.repeat(32)]);
+
+      const expectedMaxTime = String(fixedSecs + 120);
+      expect(simulatedTimeBounds).toEqual([expectedMaxTime, expectedMaxTime]);
+      expect(tx.timeBounds?.maxTime).toBe(expectedMaxTime);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('accepts an empty proof for a single-leaf claim and rejects a negative amount', async () => {

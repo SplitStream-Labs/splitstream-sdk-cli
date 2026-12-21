@@ -118,7 +118,9 @@ function requireContractId(value: string | undefined, name: string): string {
 function requireRpcUrl(value: string | undefined): string {
   const trimmed = requireNonEmpty(value, 'rpcUrl');
   if (!isValidRpcUrl(trimmed)) {
-    throw new SplitStreamError(`rpcUrl must be an absolute http(s) URL, received "${trimmed}"`);
+    throw new SplitStreamError(
+      `rpcUrl must be an absolute http or https URL, received "${trimmed}"`,
+    );
   }
   return trimmed;
 }
@@ -128,6 +130,16 @@ function requirePositiveMs(value: number | undefined, fallback: number, name: st
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new SplitStreamError(
       `${name} must be a positive finite number of milliseconds, received ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+function requireTransactionTimeoutSecs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_TRANSACTION_TIMEOUT_SECS;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new SplitStreamError(
+      `transactionTimeoutSecs must be a positive integer, received ${String(value)}`,
     );
   }
   return value;
@@ -183,6 +195,8 @@ export class SplitStreamClient {
         `pollTimeoutMs (${this.pollTimeoutMs}) must be greater than or equal to pollIntervalMs (${this.pollIntervalMs})`,
       );
     }
+    this.transactionTimeoutSecs = requireTransactionTimeoutSecs(options.transactionTimeoutSecs);
+    this.shouldVerifyNetwork = options.verifyNetwork ?? true;
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 

@@ -4,7 +4,13 @@ import type { Command } from 'commander';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../report.js';
+import {
+  DEFAULT_REPORT_PATH,
+  describeRootStatus,
+  generateReport,
+  writeReport,
+  type ReportEntry,
+} from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
 
@@ -108,13 +114,6 @@ export async function runReport(
     throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
   }
 
-  process.stdout.write(
-    note(
-      `Reading claim status for ${loaded.manifest.entries.length} contributors ` +
-        `(${concurrency} at a time)...\n`,
-    ),
-  );
-
   // Token decimals are a property of the token contract, never the manifest.
   // Token symbol is best-effort: non-standard tokens fall back to "tokens".
   const [tokenDecimals, tokenSymbol] = await Promise.all([
@@ -131,20 +130,34 @@ export async function runReport(
   } catch (error) {
     cycleInfoError = error instanceof Error ? error.message : String(error);
   }
-  const rootSummary =
-    cycleInfoError !== undefined
-      ? 'not checked (the on-chain read failed)'
-      : cycleInfo === null
-        ? 'MISMATCH (no root posted on-chain)'
-        : cycleInfo.root === loaded.manifest.merkleRoot
-          ? 'matches the on-chain root'
-          : 'MISMATCH (manifest root differs from the on-chain root)';
-  process.stdout.write(note(`Root check: ${rootSummary}.\n`));
-  if (rootSummary.startsWith('MISMATCH')) {
+  const rootStatus = describeRootStatus({
+    manifest: loaded.manifest,
+    cycleInfo,
+    ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
+  });
+  process.stdout.write(note(`Root check: ${rootStatus.summary}.\n`));
+  if (rootStatus.summary.startsWith('MISMATCH')) {
     process.stdout.write(
       warn(
         'the manifest does not match the vault; the report records this mismatch and the numbers ' +
           'are not claimable until it is resolved.\n',
+      ),
+    );
+  }
+
+  // With no root posted nothing can have been claimed, so per-contributor
+  // reads would only be slow and could bury the "no root posted" warning under
+  // unrelated RPC errors. Report every entry as unclaimed without calling out.
+  const cycleUnposted = cycleInfoError === undefined && cycleInfo === null;
+  if (cycleUnposted) {
+    process.stdout.write(
+      note('No root is posted for this cycle; skipping claim-status reads (all entries shown as unclaimed).\n'),
+    );
+  } else {
+    process.stdout.write(
+      note(
+        `Reading claim status for ${loaded.manifest.entries.length} contributors ` +
+          `(${concurrency} at a time)...\n`,
       ),
     );
   }
@@ -157,7 +170,7 @@ export async function runReport(
       address: entry.stellar,
       issuesClosed: entry.issuesClosed,
       amount: entry.amount,
-      claimed: await client.hasClaimed(loaded.manifest.cycleId, entry.stellar),
+      claimed: cycleUnposted ? false : await client.hasClaimed(loaded.manifest.cycleId, entry.stellar),
     }),
   );
 

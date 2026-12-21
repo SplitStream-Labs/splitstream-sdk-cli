@@ -24,8 +24,6 @@ export interface CliConfig {
   networkPassphrase?: string;
   vaultContractId?: string;
   tokenContractId?: string;
-  /** Testnet-only signing key. Env var only - never accepted from a file or flag. */
-  devSecretKey?: string;
   githubToken?: string;
   /** Path of the config file that was loaded, when one was. */
   configPath?: string;
@@ -78,7 +76,22 @@ const FORBIDDEN_CONFIG_FILE_KEYS = [
   'secret',
   'seed',
   'stellarSecret',
+  'privateKey',
+  'private_key',
+  'mnemonic',
+  'seedPhrase',
+  'seed_phrase',
+  'secretSeed',
+  'secret_seed',
 ];
+
+function normalizedConfigKey(key: string): string {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+const FORBIDDEN_CONFIG_FILE_KEY_NAMES = new Set(
+  FORBIDDEN_CONFIG_FILE_KEYS.map(normalizedConfigKey),
+);
 
 function defaultConfigPath(): string {
   return join(homedir(), '.config', 'splitstream', 'config.json');
@@ -88,10 +101,24 @@ function localConfigPath(): string {
   return join(process.cwd(), 'splitstream.config.json');
 }
 
+function nonEmptyPath(value: string | undefined): string | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  return value;
+}
+
 function readConfigFile(explicitPath: string | undefined): { values: ConfigFile; path?: string } {
-  const candidates = explicitPath ? [explicitPath] : [process.env.SPLITSTREAM_CONFIG, localConfigPath(), defaultConfigPath()];
+  const explicit = nonEmptyPath(explicitPath);
+  const fromEnvironment = nonEmptyPath(process.env.SPLITSTREAM_CONFIG);
+  const requiredPath = explicit ?? fromEnvironment;
+  const candidates = requiredPath ? [requiredPath] : [localConfigPath(), defaultConfigPath()];
   for (const candidate of candidates) {
-    if (!candidate || !existsSync(candidate)) continue;
+    if (!existsSync(candidate)) {
+      if (requiredPath) {
+        const source = explicit ? 'configPath' : 'SPLITSTREAM_CONFIG';
+        throw new ConfigError(`${source} points to a config file that does not exist: ${candidate}`);
+      }
+      continue;
+    }
 
     let parsed: unknown;
     try {
@@ -105,10 +132,13 @@ function readConfigFile(explicitPath: string | undefined): { values: ConfigFile;
     }
 
     const values = parsed as ConfigFile;
-    for (const forbidden of FORBIDDEN_CONFIG_FILE_KEYS) {
-      if (values[forbidden] !== undefined) {
+    for (const [actualKey, value] of Object.entries(values)) {
+      if (
+        value !== undefined &&
+        FORBIDDEN_CONFIG_FILE_KEY_NAMES.has(normalizedConfigKey(actualKey))
+      ) {
         throw new ConfigError(
-          `the config file at ${candidate} contains "${forbidden}". SplitStream never reads a signing key ` +
+          `the config file at ${candidate} contains "${actualKey}". SplitStream never reads a signing key ` +
             'from a config file: on-chain signing keys belong on a hardware wallet, and the local testnet ' +
             'key must be supplied as the SPLITSTREAM_DEV_SECRET_KEY environment variable.',
         );
@@ -197,16 +227,18 @@ export function loadConfig(overrides: CliConfigOverrides = {}): CliConfig {
   );
   if (tokenContractId) config.tokenContractId = tokenContractId;
 
-  // The dev key is deliberately env-only: see SECURITY.md.
-  const devSecretKey = firstDefined(process.env.SPLITSTREAM_DEV_SECRET_KEY);
-  if (devSecretKey) config.devSecretKey = devSecretKey;
-
   const githubToken = firstDefined(process.env.GITHUB_TOKEN, fileValue(values, 'githubToken'));
   if (githubToken) config.githubToken = githubToken;
 
   if (path) config.configPath = path;
 
   return config;
+}
+
+/** Loads the testnet signing key only for claim/signing flows. Env-var only. */
+export function loadDevSecretKey(): string | undefined {
+  loadDotenv({ quiet: true });
+  return firstDefined(process.env.SPLITSTREAM_DEV_SECRET_KEY);
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   explorerTxUrl,
   isMainnet,
   loadConfig,
+  loadDevSecretKey,
   networkLabel,
   requireChainConfig,
 } from '../src/config.js';
@@ -104,10 +105,50 @@ describe('loadConfig precedence', () => {
     const path = configFile({ skipNetworkCheck: 'yes' });
     expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
   });
+
+  it('rejects an explicit configPath that does not exist', () => {
+    clearChainEnv();
+    const path = join(mkdtempSync(join(tmpdir(), 'splitstream-config-')), 'missing.json');
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+    expect(() => loadConfig({ configPath: path })).toThrow(/does not exist/);
+    expect(() => loadConfig({ configPath: path })).toThrow(path);
+  });
+
+  it('rejects SPLITSTREAM_CONFIG pointing at a file that does not exist', () => {
+    clearChainEnv();
+    const path = join(mkdtempSync(join(tmpdir(), 'splitstream-config-')), 'missing.json');
+    vi.stubEnv('SPLITSTREAM_CONFIG', path);
+    expect(() => loadConfig()).toThrow(ConfigError);
+    expect(() => loadConfig()).toThrow(/does not exist/);
+    expect(() => loadConfig()).toThrow(path);
+    expect(() => loadConfig()).toThrow(/SPLITSTREAM_CONFIG/);
+  });
+
+  it('stays silent when no default config file exists', () => {
+    clearChainEnv();
+    const config = loadConfig();
+    expect(config.configPath).toBeUndefined();
+    expect(config.rpcUrl).toBeUndefined();
+  });
 });
 
 describe('signing keys are never read from a file', () => {
-  it.each(['devSecretKey', 'secretKey', 'stellarSecret'])(
+  it.each([
+    'devSecretKey',
+    'dev_secret_key',
+    'secretKey',
+    'secret_key',
+    'secret',
+    'seed',
+    'stellarSecret',
+    'privateKey',
+    'private_key',
+    'mnemonic',
+    'seedPhrase',
+    'seed_phrase',
+    'secretSeed',
+    'secret_seed',
+  ])(
     'rejects a config file containing %s',
     (key) => {
       clearChainEnv();
@@ -117,10 +158,29 @@ describe('signing keys are never read from a file', () => {
     },
   );
 
+  it.each([
+    ['PRIVATEKEY', 'private key'],
+    ['Private_Key', 'private key'],
+    ['MNEMONIC', 'mnemonic'],
+    ['SeedPhrase', 'seed phrase'],
+    ['SEED_PHRASE', 'seed phrase'],
+    ['SecretSeed', 'secret seed'],
+  ])('rejects case-insensitive secret key name %s (%s)', (key) => {
+    clearChainEnv();
+    const path = configFile({ [key]: SECRET_A });
+    expect(() => loadConfig({ configPath: path })).toThrow(ConfigError);
+  });
+
   it('reads the local testnet key from the environment only', () => {
     clearChainEnv();
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
-    expect(loadConfig().devSecretKey).toBe(SECRET_A);
+    expect(loadConfig()).not.toHaveProperty('devSecretKey');
+  });
+
+  it('reads the local testnet key lazily from the environment only', () => {
+    clearChainEnv();
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    expect(loadDevSecretKey()).toBe(SECRET_A);
   });
 });
 
