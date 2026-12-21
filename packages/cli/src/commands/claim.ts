@@ -165,6 +165,12 @@ export async function resolveClaimant(options: {
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
+  if (options.dryRun && !options.devSecretKey) {
+    throw new Error(
+      '--dry-run needs --contributor <address|handle> or SPLITSTREAM_DEV_SECRET_KEY',
+    );
+  }
+
   if ((options.dryRun || options.walletKind !== 'hardware') && options.devSecretKey) {
     const { createLocalSigner } = await import('../wallet.js');
     const signer = createLocalSigner(options.devSecretKey, options.networkPassphrase);
@@ -289,6 +295,7 @@ async function executeClaim(
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
     ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
   });
@@ -414,6 +421,11 @@ async function executeClaim(
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
         'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
+  }
+
+  if (flags.dryRun === true) {
+    log(note('\nDry run complete; no wallet or transaction was touched.\n'));
+    return;
   }
 
   const walletKind =
