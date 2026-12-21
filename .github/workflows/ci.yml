@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Weekly dependency audit even when no PR is open.
+  schedule:
+    - cron: '0 6 * * 1'
 
 # Cancel superseded PR runs; never cancel main branch runs.
 concurrency:
@@ -35,6 +38,44 @@ jobs:
 
       - name: Test (both workspaces)
         run: npm test
+
+      - name: Build packages
+        run: npm run build
+
+      - name: Check packaged tarballs
+        run: npm run pack:check
+
+      - name: Check version sync (SDK, CLI, CHANGELOG)
+        run: npm run version:check
+
+      - name: Smoke test CLI binary
+        run: |
+          test "$(head -n 1 packages/cli/dist/index.js)" = "#!/usr/bin/env node"
+          node packages/cli/dist/index.js --help > /dev/null
+          CLI_VERSION=$(node packages/cli/dist/index.js --version)
+          PKG_VERSION=$(node -p "require('./packages/cli/package.json').version")
+          if [ "$CLI_VERSION" != "$PKG_VERSION" ]; then
+            echo "CLI --version ($CLI_VERSION) does not match package.json ($PKG_VERSION)"
+            exit 1
+          fi
+          echo "CLI smoke check OK: v$CLI_VERSION"
+
+  dependency-audit:
+    name: dependency-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Policy: high/critical advisories block CI; moderate/low are reported
+      # only. Temporary exceptions live in scripts/audit-allowlist.json with a
+      # reason and expiry date. See CONTRIBUTING.md "Dependency audit policy".
+      - name: Audit dependencies (high/critical)
+        run: npm run audit:check
 
   malware-scan:
     name: malware-scan
