@@ -13,6 +13,7 @@ splitstream <command> --help
 
 | Flag | Meaning |
 | --- | --- |
+| `--config <path>` | Load configuration from a JSON file instead of `SPLITSTREAM_CONFIG` or the default paths |
 | `-v, --verbose` | Print stack traces and raw RPC detail on failure |
 | `-V, --version` | Output the version number |
 | `-h, --help` | Display help for a command |
@@ -30,10 +31,12 @@ splitstream <command> --help
 | `verify` | only with `--rpc-url` | Validate a manifest and optionally compare its root with the vault |
 
 Configuration precedence is flags, then `SPLITSTREAM_*` environment variables,
-then a JSON config file. `status`, `claim` and `report` accept
-`--rpc-url <url>`, `--network-passphrase <passphrase>`, `--vault <id>` and
-`--token <id>` to override the environment for one invocation. `simulate` does
-not, because it never touches the chain.
+then a JSON config file. The global `--config <path>` flag selects the config
+file and overrides `SPLITSTREAM_CONFIG` and the default candidate paths.
+`status`, `claim` and `report` accept `--rpc-url <url>`,
+`--network-passphrase <passphrase>`, `--vault <id>` and `--token <id>` to
+override the environment for one invocation. `simulate` does not, because it
+never touches the chain.
 
 `verify` runs locally without chain configuration when given `--manifest
 <path>` (or `--repo` with `--cycle`). It checks manifest syntax, issue totals,
