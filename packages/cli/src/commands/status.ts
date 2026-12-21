@@ -11,6 +11,7 @@ import {
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import { mapWithConcurrency } from '../concurrency.js';
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
@@ -31,11 +32,26 @@ export interface StatusFlags {
   contributor?: string;
   cycle?: string;
   cycles?: string;
+  concurrency?: string;
   manifest?: string;
   repo?: string;
   ref?: string;
   json?: boolean;
   verbose?: boolean;
+}
+
+const DEFAULT_STATUS_CONCURRENCY = 5;
+const MAX_STATUS_CONCURRENCY = 20;
+
+function parseConcurrency(value: string | undefined): number {
+  const concurrency =
+    value === undefined ? DEFAULT_STATUS_CONCURRENCY : Number.parseInt(value, 10);
+  if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > MAX_STATUS_CONCURRENCY) {
+    throw new Error(
+      `--concurrency must be an integer between 1 and ${MAX_STATUS_CONCURRENCY}, received "${value}"`,
+    );
+  }
+  return concurrency;
 }
 
 export interface CycleStatus {
@@ -139,15 +155,21 @@ export async function collectStatus(
       client.getVestingReserved(),
     ]);
   const cycleIds = resolveCycleIds(flags, cwd);
+  const concurrency = parseConcurrency(flags.concurrency);
 
-  const cycles: CycleStatus[] = [];
-  for (const cycleId of cycleIds) {
-    // Cycle ids are u64 on-chain; the SDK encodes them as u64.
-    const info = await client.getCycleInfo(cycleId);
-    const hasClaimed =
-      info !== null && flags.contributor ? await client.hasClaimed(cycleId, flags.contributor) : null;
-    cycles.push({ cycleId, info, hasClaimed });
-  }
+  const cycles: CycleStatus[] = await mapWithConcurrency(
+    cycleIds,
+    concurrency,
+    async (cycleId) => {
+      // Cycle ids are u64 on-chain; the SDK encodes them as u64.
+      const info = await client.getCycleInfo(cycleId);
+      const hasClaimed =
+        info !== null && flags.contributor
+          ? await client.hasClaimed(cycleId, flags.contributor)
+          : null;
+      return { cycleId, info, hasClaimed };
+    },
+  );
 
   let contributor: ContributorStatus | null = null;
   if (flags.contributor) {
@@ -408,6 +430,7 @@ export function registerStatusCommand(program: Command): void {
     .option('--contributor <G...>', 'contributor address to report on')
     .option('--cycle <id>', 'show a single cycle instead of a range')
     .option('--cycles <n>', 'how many recent cycles to show', '5')
+    .option('--concurrency <n>', 'parallel contract reads', String(DEFAULT_STATUS_CONCURRENCY))
     .option('--manifest <path>', 'manifest supplying the last cycle summary')
     .option('--repo <owner/name>', 'repository to fetch the manifest from')
     .option('--ref <ref>', 'git ref to read manifests from', 'main')
