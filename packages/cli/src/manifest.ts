@@ -13,10 +13,21 @@ export class ManifestNotFoundError extends Error {
   }
 }
 
+/** Raised when a remote manifest fetch does not finish before its timeout. */
+export class ManifestFetchTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManifestFetchTimeoutError';
+  }
+}
+
+/** Default time to wait for a remote manifest response, in milliseconds. */
+export const DEFAULT_MANIFEST_FETCH_TIMEOUT_MS = 15_000;
+
 /** Minimal text-fetch shape, injectable for tests. */
 export type FetchTextLike = (
   url: string,
-  init?: { headers: Record<string, string>; redirect: 'error' },
+  init?: { headers?: Record<string, string>; redirect?: 'error'; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
 export interface LoadManifestOptions {
@@ -29,6 +40,8 @@ export interface LoadManifestOptions {
   /** Git ref to read from on a remote repository. */
   gitRef?: string;
   fetchImpl?: FetchTextLike;
+  /** Milliseconds to wait for a remote manifest fetch before aborting (default 15_000). */
+  fetchTimeoutMs?: number;
   /** Optional GitHub token with contents-read access for private manifests. */
   githubToken?: string;
 }
@@ -156,6 +169,12 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   if (options.repo) {
     const ref = options.gitRef ?? 'main';
     const token = options.githubToken;
+    const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_MANIFEST_FETCH_TIMEOUT_MS;
+    if (!Number.isFinite(fetchTimeoutMs) || fetchTimeoutMs <= 0) {
+      throw new Error(
+        `invalid fetch timeout of ${fetchTimeoutMs}ms: expected a positive number of milliseconds`,
+      );
+    }
     const url = token
       ? `https://api.github.com/repos/${options.repo}/contents/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json?ref=${encodeURIComponent(ref)}`
       : `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
@@ -163,42 +182,71 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     if (typeof fetchImpl !== 'function') {
       throw new Error('no fetch implementation available; pass --manifest <path> instead');
     }
-    let response: Awaited<ReturnType<FetchTextLike>>;
-    try {
-      response = token
-        ? await fetchImpl(url, {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              Accept: 'application/vnd.github.raw+json',
-              'X-GitHub-Api-Version': '2022-11-28',
-            },
-            redirect: 'error',
-          })
-        : await fetchImpl(url);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `could not reach GitHub for ${url}: ${token ? detail.split(token).join('[REDACTED]') : detail}`,
+    // Abort the request and the body read together so a stalled connection
+    // cannot hang the command forever.
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutError = (): ManifestFetchTimeoutError =>
+      new ManifestFetchTimeoutError(
+        `timed out after ${fetchTimeoutMs}ms while fetching the manifest from ${url}. ` +
+          'Check your network connection and retry, or pass --manifest <path> to use a local file.',
       );
-    }
-    if (!response.ok) {
-      throw new ManifestNotFoundError(
-        `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.` +
-          ([401, 403, 404].includes(response.status)
-            ? ' Private repositories require a GITHUB_TOKEN with Contents: read access.'
-            : ''),
-      );
-    }
-    // The body can only be read once: keep the text and hand the same string to
-    // both the parser and the caller (a second `response.text()` rejects with
-    // "Body is unusable").
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(timeoutError());
+      }, fetchTimeoutMs);
+    });
+    const attempt = (async (): Promise<string> => {
+      let response: Awaited<ReturnType<FetchTextLike>>;
+      try {
+        response = token
+          ? await fetchImpl(url, {
+              headers: {
+                Authorization: `Bearer ${token}`,
+                Accept: 'application/vnd.github.raw+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+              },
+              redirect: 'error',
+              signal: controller.signal,
+            })
+          : await fetchImpl(url, { signal: controller.signal });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `could not reach GitHub for ${url}: ${token ? detail.split(token).join('[REDACTED]') : detail}`,
+        );
+      }
+      if (!response.ok) {
+        throw new ManifestNotFoundError(
+          `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.` +
+            ([401, 403, 404].includes(response.status)
+              ? ' Private repositories require a GITHUB_TOKEN with Contents: read access.'
+              : ''),
+        );
+      }
+      // The body can only be read once: keep the text and hand the same string to
+      // both the parser and the caller (a second `response.text()` rejects with
+      // "Body is unusable").
+      try {
+        return await response.text();
+      } catch (error) {
+        throw new Error(
+          `could not read the manifest at ${url}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    })();
     let json: string;
     try {
-      json = await response.text();
+      json = await Promise.race([attempt, timeout]);
     } catch (error) {
-      throw new Error(
-        `could not read the manifest at ${url}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      // Normalise the AbortError a fetch implementation may throw after abort.
+      if (timedOut) throw timeoutError();
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
     return { manifest: parseOrExplain(json, url), source: url, json };
   }
