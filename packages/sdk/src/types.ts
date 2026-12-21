@@ -122,9 +122,6 @@ export function isClaimWindowOpen(
  */
 export function parseCycleInfo(value: unknown, cycleId: number): CycleInfo | null {
   if (value === null || value === undefined) return null;
-  if (typeof value === 'boolean' || typeof value === 'string' || typeof value === 'number') {
-    return null;
-  }
 
   if (value instanceof Map) {
     return parseCycleInfo(Object.fromEntries(value), cycleId);
@@ -134,13 +131,15 @@ export function parseCycleInfo(value: unknown, cycleId: number): CycleInfo | nul
   const root = pick(record, ['root']);
   const total = pick(record, ['totalAmount', 'total_amount', 'total']);
   const postedAt = pick(record, ['postedAt', 'posted_at']);
-  const claimsStarted = pick(record, ['claimsStarted', 'claims_started']);
-  const replaced = pick(record, ['replaced']);
 
-  if (root === undefined || total === undefined || postedAt === undefined) {
-    throw new ManifestParseError(
-      'get_cycle_info returned a record without root, total_amount and posted_at',
-    );
+  if (root === undefined) {
+    throw new ManifestParseError('get_cycle_info result is missing required field "root"');
+  }
+  if (total === undefined) {
+    throw new ManifestParseError('get_cycle_info result is missing required field "total_amount"');
+  }
+  if (postedAt === undefined) {
+    throw new ManifestParseError('get_cycle_info result is missing required field "posted_at"');
   }
 
   const rootHex =
@@ -150,21 +149,32 @@ export function parseCycleInfo(value: unknown, cycleId: number): CycleInfo | nul
         ? root.toLowerCase().replace(/^0x/, '')
         : '';
   if (!/^[0-9a-f]{64}$/.test(rootHex)) {
-    throw new ManifestParseError('get_cycle_info returned a root that is not 32 bytes');
+    throw new ManifestParseError('get_cycle_info returned a root that is not 32 bytes of hex');
+  }
+
+  const totalAmount = asBigIntAmount(total, 'cycle.totalAmount');
+  if (totalAmount < 0n) {
+    throw new ManifestParseError('get_cycle_info returned a negative totalAmount');
   }
 
   const postedAtValue = asBigIntAmount(postedAt, 'cycle.postedAt');
   if (postedAtValue < 0n) {
-    throw new ManifestParseError('get_cycle_info returned a negative posted_at');
+    throw new ManifestParseError('get_cycle_info returned a negative postedAt');
   }
+
+  const claimsStarted = asOptionalBoolean(
+    pickPresent(record, ['claimsStarted', 'claims_started']),
+    'cycle.claimsStarted',
+  );
+  const replaced = asOptionalBoolean(pickPresent(record, ['replaced']), 'cycle.replaced');
 
   return {
     cycleId,
     root: rootHex,
-    totalAmount: asBigIntAmount(total, 'cycle.totalAmount'),
+    totalAmount,
     postedAt: postedAtValue,
-    claimsStarted: claimsStarted === true,
-    replaced: replaced === true,
+    claimsStarted,
+    replaced,
     claimsOpenAt: postedAtValue + CLAIM_CHALLENGE_WINDOW_SECS,
   };
 }
@@ -208,6 +218,23 @@ function pick(record: Record<string, unknown>, keys: readonly string[]): unknown
     if (value !== undefined && value !== null) return value;
   }
   return undefined;
+}
+
+function pickPresent(record: Record<string, unknown>, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined) {
+      return record[key];
+    }
+  }
+  return undefined;
+}
+
+function asOptionalBoolean(value: unknown, what: string): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== 'boolean') {
+    throw new ManifestParseError(`${what} must be a boolean`);
+  }
+  return value;
 }
 
 function asInteger(value: unknown, what: string): number {

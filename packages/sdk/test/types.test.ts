@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  CLAIM_CHALLENGE_WINDOW_SECS,
   ManifestParseError,
   findManifestEntry,
+  isClaimWindowOpen,
   isValidContractId,
   isValidStellarAddress,
+  parseCycleInfo,
   parseManifest,
   parseVesting,
 } from '../src/index.js';
@@ -124,6 +127,154 @@ describe('findManifestEntry', () => {
     expect(findManifestEntry(manifest, ADDRESS_B)?.github).toBe('grace');
     expect(findManifestEntry(manifest, '@grace')?.stellar).toBe(ADDRESS_B);
     expect(findManifestEntry(manifest, 'nobody')).toBeUndefined();
+  });
+});
+
+describe('parseCycleInfo', () => {
+  const VALID_ROOT_BYTES = new Uint8Array(32).fill(0xab);
+  const VALID_ROOT_HEX = 'ab'.repeat(32);
+
+  function validRecord(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      root: VALID_ROOT_BYTES,
+      total_amount: 5_000_000_000n,
+      posted_at: 1_700_000_000n,
+      claims_started: false,
+      replaced: false,
+      ...overrides,
+    };
+  }
+
+  it('returns null for null and undefined (unposted cycle)', () => {
+    expect(parseCycleInfo(null, 3)).toBeNull();
+    expect(parseCycleInfo(undefined, 3)).toBeNull();
+  });
+
+  it('parses a Map with snake_case keys and Uint8Array root', () => {
+    const map = new Map<string, unknown>([
+      ['root', VALID_ROOT_BYTES],
+      ['total_amount', 5_000_000_000n],
+      ['posted_at', 1_700_000_000n],
+      ['claims_started', true],
+      ['replaced', false],
+    ]);
+
+    const parsed = parseCycleInfo(map, 4);
+    expect(parsed).toEqual({
+      cycleId: 4,
+      root: VALID_ROOT_HEX,
+      totalAmount: 5_000_000_000n,
+      postedAt: 1_700_000_000n,
+      claimsStarted: true,
+      replaced: false,
+      claimsOpenAt: 1_700_000_000n + CLAIM_CHALLENGE_WINDOW_SECS,
+    });
+    expect(isClaimWindowOpen(parsed!, 1_700_000_001n)).toBe(true);
+  });
+
+  it('parses camelCase keys, 0x-prefixed uppercase hex root, and optional omitted flags', () => {
+    const parsed = parseCycleInfo(
+      {
+        root: `0x${VALID_ROOT_HEX.toUpperCase()}`,
+        totalAmount: '123456',
+        postedAt: 1_700_000_000,
+      },
+      9,
+    );
+    expect(parsed).toEqual({
+      cycleId: 9,
+      root: VALID_ROOT_HEX,
+      totalAmount: 123_456n,
+      postedAt: 1_700_000_000n,
+      claimsStarted: false,
+      replaced: false,
+      claimsOpenAt: 1_700_000_000n + CLAIM_CHALLENGE_WINDOW_SECS,
+    });
+    expect(isClaimWindowOpen(parsed!, 1_700_000_001n)).toBe(false);
+    expect(isClaimWindowOpen(parsed!, 1_700_086_400n)).toBe(true);
+  });
+
+  it('rejects missing required fields and names the missing field', () => {
+    const missingRoot = validRecord({ root: undefined });
+    const missingTotal = validRecord({ total_amount: undefined });
+    const missingPostedAt = validRecord({ posted_at: undefined });
+
+    expect(() => parseCycleInfo(missingRoot, 1)).toThrow(ManifestParseError);
+    expect(() => parseCycleInfo(missingRoot, 1)).toThrow(/root/);
+
+    expect(() => parseCycleInfo(missingTotal, 1)).toThrow(ManifestParseError);
+    expect(() => parseCycleInfo(missingTotal, 1)).toThrow(/total_amount/);
+
+    expect(() => parseCycleInfo(missingPostedAt, 1)).toThrow(ManifestParseError);
+    expect(() => parseCycleInfo(missingPostedAt, 1)).toThrow(/posted_at/);
+  });
+
+  it('rejects bad root length, non-hex root, or wrong root type', () => {
+    const badRoots: unknown[] = [
+      new Uint8Array(16).fill(0xab),
+      new Uint8Array(33).fill(0xab),
+      'ab'.repeat(16),
+      'ab'.repeat(33),
+      'zz'.repeat(32),
+      '0x' + 'gg'.repeat(32),
+      12345,
+      {},
+    ];
+
+    for (const root of badRoots) {
+      expect(() => parseCycleInfo(validRecord({ root }), 2)).toThrow(ManifestParseError);
+      expect(() => parseCycleInfo(validRecord({ root }), 2)).toThrow(/root/);
+    }
+  });
+
+  it('rejects negative totalAmount and negative postedAt', () => {
+    expect(() => parseCycleInfo(validRecord({ total_amount: -1n }), 2)).toThrow(ManifestParseError);
+    expect(() => parseCycleInfo(validRecord({ total_amount: -1n }), 2)).toThrow(/totalAmount/);
+    expect(() => parseCycleInfo(validRecord({ total_amount: '-500' }), 2)).toThrow(/totalAmount/);
+
+    expect(() => parseCycleInfo(validRecord({ posted_at: -1n }), 2)).toThrow(ManifestParseError);
+    expect(() => parseCycleInfo(validRecord({ posted_at: -1n }), 2)).toThrow(/postedAt/);
+    expect(() => parseCycleInfo(validRecord({ posted_at: -10 }), 2)).toThrow(/postedAt/);
+  });
+
+  it('rejects non-integer totalAmount and postedAt', () => {
+    expect(() => parseCycleInfo(validRecord({ total_amount: '12.34' }), 2)).toThrow(
+      ManifestParseError,
+    );
+    expect(() => parseCycleInfo(validRecord({ total_amount: '12.34' }), 2)).toThrow(
+      /cycle\.totalAmount/,
+    );
+    expect(() => parseCycleInfo(validRecord({ posted_at: 'not-a-timestamp' }), 2)).toThrow(
+      ManifestParseError,
+    );
+    expect(() => parseCycleInfo(validRecord({ posted_at: 'not-a-timestamp' }), 2)).toThrow(
+      /cycle\.postedAt/,
+    );
+  });
+
+  it('rejects non-boolean flags for claimsStarted and replaced', () => {
+    for (const badFlag of ['true', 'false', 1, 0, null, {}]) {
+      expect(() => parseCycleInfo(validRecord({ claims_started: badFlag }), 2)).toThrow(
+        ManifestParseError,
+      );
+      expect(() => parseCycleInfo(validRecord({ claims_started: badFlag }), 2)).toThrow(
+        /cycle\.claimsStarted/,
+      );
+
+      expect(() => parseCycleInfo(validRecord({ replaced: badFlag }), 2)).toThrow(
+        ManifestParseError,
+      );
+      expect(() => parseCycleInfo(validRecord({ replaced: badFlag }), 2)).toThrow(
+        /cycle\.replaced/,
+      );
+    }
+  });
+
+  it('rejects unexpected primitive values and arrays', () => {
+    for (const unexpected of [true, false, 0, 42, 10n, '', 'unexpected', []]) {
+      expect(() => parseCycleInfo(unexpected, 2)).toThrow(ManifestParseError);
+      expect(() => parseCycleInfo(unexpected, 2)).toThrow(/get_cycle_info result/);
+    }
   });
 });
 

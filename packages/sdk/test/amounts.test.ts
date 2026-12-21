@@ -84,4 +84,77 @@ describe('percentOf', () => {
     expect(percentOf(1n, 3n)).toBe('33.33');
     expect(percentOf(0n, 0n)).toBe('0');
   });
+
+  it('returns "0" for a zero total regardless of part or digits', () => {
+    expect(percentOf(5n, 0n)).toBe('0');
+    expect(percentOf(-5n, 0n)).toBe('0');
+    expect(percentOf(5n, 0n, 0)).toBe('0');
+    expect(percentOf(5n, 0n, 38)).toBe('0');
+  });
+
+  it('handles a zero part', () => {
+    expect(percentOf(0n, 100n)).toBe('0');
+    expect(percentOf(0n, 7n, 10)).toBe('0');
+  });
+
+  it('truncates toward zero instead of rounding', () => {
+    expect(percentOf(2n, 3n)).toBe('66.66');
+    expect(percentOf(1n, 6n, 1)).toBe('16.6');
+    expect(percentOf(999n, 1000n, 0)).toBe('99');
+  });
+
+  it('handles negative inputs symmetrically', () => {
+    expect(percentOf(-25n, 100n)).toBe('-25');
+    expect(percentOf(25n, -100n)).toBe('-25');
+    expect(percentOf(-25n, -100n)).toBe('25');
+    expect(percentOf(-1n, 3n)).toBe('-33.33');
+    // A result smaller than one unit at `digits` truncates to zero, not "-0".
+    expect(percentOf(-1n, 1_000_000n)).toBe('0');
+  });
+
+  it('returns values above 100% unchanged', () => {
+    expect(percentOf(3n, 2n)).toBe('150');
+    expect(percentOf(10n, 1n)).toBe('1000');
+  });
+
+  it('honours 0 digits as a whole-number percentage', () => {
+    expect(percentOf(1n, 3n, 0)).toBe('33');
+    expect(percentOf(1n, 300n, 0)).toBe('0');
+  });
+
+  it('supports the maximum of 38 digits without float drift', () => {
+    expect(percentOf(1n, 3n, 38)).toBe(`33.${'3'.repeat(38)}`);
+    expect(percentOf(1n, 8n, 38)).toBe('12.5');
+    expect(percentOf(1n, 10n ** 38n, 38)).toBe('0.000000000000000000000000000000000001');
+  });
+
+  it('trims trailing zeros and never leaves a dangling decimal point', () => {
+    expect(percentOf(1n, 4n, 10)).toBe('25');
+    expect(percentOf(1n, 8n, 10)).toBe('12.5');
+    expect(percentOf(1n, 10n, 5)).toBe('10');
+  });
+
+  it('stays exact for bigint values beyond Number.MAX_SAFE_INTEGER', () => {
+    const total = 10n ** 30n;
+    expect(percentOf(total / 3n, total)).toBe('33.33');
+    expect(percentOf(123_456_789_012_345_678_901_234_567n, 10n ** 27n, 6)).toBe('12.345678');
+    const huge = (1n << 127n) - 1n;
+    expect(percentOf(huge, huge)).toBe('100');
+    expect(percentOf(huge - 1n, huge, 38)).toMatch(/^99\.9{30,}/);
+  });
+
+  it('always returns a string', () => {
+    expect(typeof percentOf(1n, 3n)).toBe('string');
+  });
+
+  it('rejects digits that are negative, fractional, non-finite or above 38', () => {
+    const message = /percentage digits must be an integer between 0 and 38/;
+    expect(() => percentOf(1n, 3n, -1)).toThrow(message);
+    expect(() => percentOf(1n, 3n, 1.5)).toThrow(message);
+    expect(() => percentOf(1n, 3n, 39)).toThrow(message);
+    expect(() => percentOf(1n, 3n, Number.NaN)).toThrow(message);
+    expect(() => percentOf(1n, 3n, Number.POSITIVE_INFINITY)).toThrow(message);
+    // Validation runs before the zero-total shortcut.
+    expect(() => percentOf(0n, 0n, -1)).toThrow(message);
+  });
 });
