@@ -41,6 +41,7 @@ export function buildProgram(): Command {
     )
     .version(readVersion())
     .option('-v, --verbose', 'print stack traces and raw RPC detail on failure')
+    .option('--config <path>', 'load configuration from a JSON config file')
     .showHelpAfterError('(run `splitstream <command> --help` for usage)')
     .configureHelp({ sortSubcommands: true });
 
@@ -62,7 +63,9 @@ export function buildProgram(): Command {
       '  splitstream verify --manifest manifests/cycle-3.json',
       '',
       'Configuration comes from flags, then SPLITSTREAM_* environment variables,',
-      'then a JSON config file. See .env.example and SECURITY.md.',
+      'then a JSON config file (--config <path>, SPLITSTREAM_CONFIG,',
+      './splitstream.config.json, ~/.config/splitstream/config.json).',
+      'See .env.example and SECURITY.md.',
     ].join('\n'),
   );
 
