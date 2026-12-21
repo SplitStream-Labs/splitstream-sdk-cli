@@ -336,7 +336,7 @@ export function printStatus(result: StatusResult): void {
   } else if (result.manifestError !== null) {
     process.stdout.write(
       warn(
-        `the manifest was found but could not be parsed, so only chain state is shown: ${result.manifestError}`,
+        `the manifest could not be read or parsed, so only chain state is shown: ${result.manifestError}`,
       ) + '\n',
     );
   } else {

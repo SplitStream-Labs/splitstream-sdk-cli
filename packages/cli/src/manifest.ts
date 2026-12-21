@@ -77,9 +77,11 @@ function readAndParse(path: string): LoadedManifest {
   try {
     json = readFileSync(path, 'utf8');
   } catch (error) {
-    throw new ManifestNotFoundError(
-      `could not read the manifest at ${path}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      throw new ManifestNotFoundError(`no manifest found at ${path}: ${reason}`);
+    }
+    throw new Error(`could not read the manifest at ${path}: ${reason}`);
   }
   return { manifest: parseOrExplain(json, path), source: resolve(path), json };
 }
@@ -159,7 +161,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
       : `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
     const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchTextLike);
     if (typeof fetchImpl !== 'function') {
-      throw new ManifestNotFoundError('no fetch implementation available; pass --manifest <path> instead');
+      throw new Error('no fetch implementation available; pass --manifest <path> instead');
     }
     let response: Awaited<ReturnType<FetchTextLike>>;
     try {
@@ -175,7 +177,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
         : await fetchImpl(url);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw new ManifestNotFoundError(
+      throw new Error(
         `could not reach GitHub for ${url}: ${token ? detail.split(token).join('[REDACTED]') : detail}`,
       );
     }
@@ -190,7 +192,14 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     // The body can only be read once: keep the text and hand the same string to
     // both the parser and the caller (a second `response.text()` rejects with
     // "Body is unusable").
-    const json = await response.text();
+    let json: string;
+    try {
+      json = await response.text();
+    } catch (error) {
+      throw new Error(
+        `could not read the manifest at ${url}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     return { manifest: parseOrExplain(json, url), source: url, json };
   }
 
