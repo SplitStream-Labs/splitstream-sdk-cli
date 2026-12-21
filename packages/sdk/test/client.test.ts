@@ -17,6 +17,19 @@ import { describe, expect, it, vi } from 'vitest';
 import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
+
+// Fixture values for the expectedRoot verification tests.
+// Derived with the same seeds and amounts as packages/sdk/test/fixtures.ts so
+// the proof/root values are cross-verified by merkleGolden.test.ts.
+const FIXTURE_ADDRESS_A = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 1)).publicKey();
+const FIXTURE_AMOUNT_A = 10_000_000n;
+const GOLDEN = {
+  root3: 'b93bbc239d5efb077997e74f7f0d4710fb513ad11565b8c5154ff5eca21aa0b0',
+  proofA: [
+    '0eaa9d9e443da9c8ad6b2f669c56fa5ea55416d33de6063fea357890ae14c1dd',
+    'a3e3b989c7c3201b69baf58b609c1f999af1fe65e2fa498eb89be32e900c56a1',
+  ],
+} as const;
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
 const TOKEN_ID = StrKey.encodeContract(new Uint8Array(32).fill(2));
 
@@ -525,7 +538,7 @@ describe('buildClaimTx expectedRoot verification', () => {
   /**
    * We use the golden fixture so the proof/leaf/root values are cross-verified
    * by merkleGolden.test.ts as well. FIXTURE_ADDRESS_A, FIXTURE_AMOUNT_A, and
-   * GOLDEN are imported from fixtures.ts at the top of this file.
+   * GOLDEN are declared at module scope above.
    */
 
   it('succeeds silently when expectedRoot matches the proof', async () => {
