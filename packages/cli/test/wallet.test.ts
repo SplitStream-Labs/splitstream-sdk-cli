@@ -2,17 +2,23 @@ import {
   Account,
   Asset,
   BASE_FEE,
+  Keypair,
   Networks,
   Operation,
+  StrKey,
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_LEDGER_PATH,
   createHardwareSigner,
   createLocalSigner,
+  parseDerivationPath,
   readLedgerPublicKey,
   resolveSigner,
+  type LedgerApp,
+  type LedgerTransport,
 } from '../src/wallet.js';
 import { ADDRESS_A, ADDRESS_B, ADDRESS_STRANGER, SECRET_A } from './fixtures.js';
 
@@ -28,6 +34,17 @@ function unsignedTransaction(source: string = ADDRESS_A) {
     .build();
 }
 
+describe('parseDerivationPath', () => {
+  it('accepts hardened Stellar Ledger paths', () => {
+    expect(parseDerivationPath("44'/148'/1'")).toBe("44'/148'/1'");
+  });
+
+  it('rejects malformed paths', () => {
+    expect(() => parseDerivationPath('44/148/0')).toThrow(/apostrophe-hardened components/);
+    expect(() => parseDerivationPath("44'/148'")).toThrow(/at least three/);
+  });
+});
+
 describe('createLocalSigner', () => {
   it('exposes the address and labels itself insecure', async () => {
     const signer = createLocalSigner(SECRET_A, Networks.TESTNET);
@@ -38,7 +55,28 @@ describe('createLocalSigner', () => {
   });
 
   it('refuses to sign on mainnet, whatever the caller asks', () => {
-    expect(() => createLocalSigner(SECRET_A, Networks.PUBLIC)).toThrow(/refusing to sign a mainnet/);
+    expect(() => createLocalSigner(SECRET_A, Networks.PUBLIC)).toThrow(
+      /refusing to sign for a non-test network/,
+    );
+  });
+
+  it('refuses to sign on custom or unrecognized network passphrases', () => {
+    expect(() => createLocalSigner(SECRET_A, 'Custom Production Network ; 2026')).toThrow(
+      /refusing to sign for a non-test network/,
+    );
+  });
+
+  it('allows known test and local development networks', async () => {
+    for (const network of [
+      Networks.TESTNET,
+      Networks.FUTURENET,
+      Networks.SANDBOX,
+      Networks.STANDALONE,
+    ]) {
+      const signer = createLocalSigner(SECRET_A, network);
+      expect(signer.kind).toBe('local');
+      await expect(signer.getPublicKey()).resolves.toBe(ADDRESS_A);
+    }
   });
 
   it('refuses a value that is not a secret seed', () => {
@@ -124,5 +162,61 @@ describe('hardware wallet path', () => {
 
   it('tells the user a Ledger is the supported mainnet path', async () => {
     await expect(createHardwareSigner(ADDRESS_A)).rejects.toThrow(/supported way to sign mainnet/);
+  });
+
+  it('enforces single-use lifecycle after sign() closes the transport', async () => {
+    const rawPublicKeyHex = Buffer.from(StrKey.decodeEd25519PublicKey(ADDRESS_A)).toString('hex');
+    const transaction = unsignedTransaction();
+    const signatureHex = Buffer.from(Keypair.fromSecret(SECRET_A).sign(transaction.hash())).toString('hex');
+    const close = vi.fn(async () => undefined);
+    const getPublicKey = vi.fn(async () => ({ publicKey: rawPublicKeyHex }));
+    const signTransaction = vi.fn(async () => ({ signature: signatureHex }));
+
+    const app: LedgerApp = { getPublicKey, signTransaction };
+    const transport: LedgerTransport = { close };
+
+    const signer = await createHardwareSigner(ADDRESS_A, DEFAULT_LEDGER_PATH, async () => ({
+      app,
+      transport,
+    }));
+
+    await expect(signer.getPublicKey()).resolves.toBe(ADDRESS_A);
+
+    const signedXdr = await signer.sign(transaction);
+    const decoded = TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET);
+    expect(decoded.signatures).toHaveLength(1);
+    expect(signTransaction).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+
+    await expect(signer.sign(unsignedTransaction())).rejects.toThrow(/single-use/);
+    await expect(signer.getPublicKey()).rejects.toThrow(/single-use/);
+    expect(signTransaction).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('marks the hardware signer as closed even if sign() fails', async () => {
+    const rawPublicKeyHex = Buffer.from(StrKey.decodeEd25519PublicKey(ADDRESS_A)).toString('hex');
+    const close = vi.fn(async () => undefined);
+    const signTransaction = vi.fn(async () => {
+      throw new Error('user rejected on device');
+    });
+
+    const app: LedgerApp = {
+      getPublicKey: vi.fn(async () => ({ publicKey: rawPublicKeyHex })),
+      signTransaction,
+    };
+    const transport: LedgerTransport = { close };
+
+    const signer = await createHardwareSigner(ADDRESS_A, DEFAULT_LEDGER_PATH, async () => ({
+      app,
+      transport,
+    }));
+
+    await expect(signer.sign(unsignedTransaction())).rejects.toThrow(/user rejected on device/);
+    expect(close).toHaveBeenCalledOnce();
+
+    await expect(signer.sign(unsignedTransaction())).rejects.toThrow(/single-use/);
+    await expect(signer.getPublicKey()).rejects.toThrow(/single-use/);
+    expect(signTransaction).toHaveBeenCalledOnce();
   });
 });

@@ -2,6 +2,10 @@ import { Account, Asset, BASE_FEE, Networks, Operation, TransactionBuilder } fro
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runClaim, resolveClaimant, type ClaimFlags } from '../src/commands/claim.js';
+import { buildClaimProof, bytesToHex, computeMerkleRoot, parseManifest } from '@splitstream/sdk';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ADDRESS_A,
   ADDRESS_STRANGER,
@@ -133,7 +137,7 @@ describe('runClaim', () => {
     const { client, built, submitted } = fakeClient();
     const output = captureStdout();
 
-    await runClaim(baseFlags(manifest), { client, confirm: async () => false });
+    await runClaim(baseFlags(manifest, { withdraw: false }), { client, confirm: async () => false });
 
     expect(built).toEqual(['credit_claim']);
     expect(submitted).toHaveLength(1);
@@ -152,12 +156,73 @@ describe('runClaim', () => {
     const { client, built, submitted } = fakeClient();
     const output = captureStdout();
 
-    await runClaim(baseFlags(manifest), { client, confirm: async () => true });
+    const confirm = vi.fn(async () => true);
+    await runClaim(baseFlags(manifest, { yes: false }), { client, confirm });
 
     expect(built).toEqual(['credit_claim', 'withdraw']);
     expect(submitted).toHaveLength(2);
+    expect(confirm).toHaveBeenCalledTimes(2);
     expect(output()).toContain('Both steps are complete (2 transactions, 2 signatures)');
     expect(output()).toContain('withdraw');
+  });
+
+  it('accepts a single-leaf manifest claim path with an empty proof', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const singleRow = [{ github: 'ada', stellar: ADDRESS_A, issuesClosed: 1, amount: 100_000_000n }] as const;
+    const root = bytesToHex(computeMerkleRoot(singleRow.map((row) => ({ stellar: row.stellar, amount: row.amount }))));
+    const directory = mkdtempSync(join(tmpdir(), 'splitstream-cli-single-'));
+    const manifest = join(directory, 'cycle-9.json');
+    writeFileSync(
+      manifest,
+      JSON.stringify({
+        cycleId: 9,
+        generatedAt: '2026-09-01T00:00:00.000Z',
+        poolAmount: '100000000',
+        totalIssuesClosed: 1,
+        entries: [{ github: 'ada', stellar: ADDRESS_A, issuesClosed: 1, amount: '100000000' }],
+        dustRemainder: '0',
+        merkleRoot: root,
+      }, null, 2),
+      'utf8',
+    );
+    const proof = buildClaimProof(parseManifest(JSON.parse(readFileSync(manifest, 'utf8'))), ADDRESS_A);
+    expect(proof.proof).toEqual([]);
+
+    const built: string[] = [];
+    const submitted: string[] = [];
+    const client = {
+      getTokenDecimals: async () => 7,
+      getCycleInfo: async () => ({
+        cycleId: 9,
+        root,
+        totalAmount: 100_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      }),
+      hasClaimed: async () => false,
+      buildClaimTx: async (_contributor: string, _cycleId: number, _amount: bigint, p: readonly string[]) => {
+        expect(p).toEqual([]);
+        built.push('credit_claim');
+        return dummyTransaction(ADDRESS_A);
+      },
+      buildWithdrawTx: async () => {
+        built.push('withdraw');
+        return dummyTransaction(ADDRESS_A);
+      },
+      submitSigned: async (signedXdr: string) => {
+        submitted.push(signedXdr);
+        return { hash: HASH, status: 'SUCCESS' as const };
+      },
+    };
+
+    const output = captureStdout();
+    await runClaim(baseFlags(manifest, { cycle: '9' }), { client: client as never, confirm: async () => false });
+
+    expect(built).toEqual(['credit_claim']);
+    expect(submitted).toHaveLength(1);
+    expect(output()).toContain('Claim cycle 9');
   });
 
   it('stops after credit_claim when --no-withdraw is passed', async () => {
@@ -189,7 +254,10 @@ describe('runClaim', () => {
     const { client, submitted } = fakeClient();
     const output = captureStdout();
 
-    await runClaim(baseFlags(manifest, { force: true }), { client, confirm: async () => false });
+    await runClaim(baseFlags(manifest, { force: true, withdraw: false }), {
+      client,
+      confirm: async () => false,
+    });
 
     expect(submitted).toHaveLength(1);
     expect(output()).toContain('MISMATCH');
@@ -290,6 +358,16 @@ describe('runClaim', () => {
     ).rejects.toThrow(/"local" or "hardware"/);
   });
 
+  it('rejects an invalid Ledger derivation path', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client } = fakeClient();
+
+    await expect(
+      runClaim(baseFlags(manifest, { derivationPath: '44/148/0' }), { client }),
+    ).rejects.toThrow(/apostrophe-hardened components/);
+  });
+
   it('does not submit anything when the user declines the confirmation', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });
@@ -300,5 +378,119 @@ describe('runClaim', () => {
 
     expect(submitted).toHaveLength(0);
     expect(output()).toContain('aborted before signing');
+  });
+});
+
+describe('runClaim --json', () => {
+  /** Silences stderr (human progress goes there in --json mode) and returns stdout. */
+  function captureJsonRun(): () => unknown {
+    const out: string[] = [];
+    spies.push(
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+        out.push(String(chunk));
+        return true;
+      }),
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true),
+    );
+    return () => JSON.parse(out.join(''));
+  }
+
+  it('prints a single JSON document with the plan and both transaction hashes', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient();
+    const result = captureJsonRun();
+
+    // A confirm that would fail the test proves --json never prompts.
+    const confirm = async () => {
+      throw new Error('--json must not prompt');
+    };
+    await runClaim(baseFlags(manifest, { json: true }), { client, confirm });
+
+    expect(built).toEqual(['credit_claim', 'withdraw']);
+    expect(result()).toMatchObject({
+      schemaVersion: 1,
+      ok: true,
+      status: 'success',
+      error: null,
+      plan: {
+        cycleId: 7,
+        contributor: ADDRESS_A,
+        github: 'ada',
+        amount: '50000000',
+        tokenDecimals: 7,
+        rootMatches: true,
+        onChainRootMatches: true,
+        claimsOpen: true,
+      },
+      transactions: [
+        { step: 'credit_claim', hash: HASH, explorerUrl: `https://stellar.expert/explorer/testnet/tx/${HASH}` },
+        { step: 'withdraw', hash: HASH },
+      ],
+    });
+  });
+
+  it('stops after credit_claim with --no-withdraw', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient();
+    const result = captureJsonRun();
+
+    await runClaim(baseFlags(manifest, { json: true, withdraw: false }), { client });
+
+    expect(built).toEqual(['credit_claim']);
+    expect((result() as { transactions: unknown[] }).transactions).toHaveLength(1);
+  });
+
+  it('reports a refusal as JSON and still fails the command', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({ onChainRoot: 'ff'.repeat(32) });
+    const result = captureJsonRun();
+
+    await expect(runClaim(baseFlags(manifest, { json: true }), { client })).rejects.toThrow(
+      /does not match the manifest root/,
+    );
+
+    expect(built).toEqual([]);
+    expect(result()).toMatchObject({
+      ok: false,
+      status: 'refused',
+      transactions: [],
+      error: { code: 'ON_CHAIN_ROOT_MISMATCH' },
+      plan: { onChainRootMatches: false },
+    });
+  });
+
+  it('reports an already-claimed cycle as its own status', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient({ alreadyClaimed: true });
+    const result = captureJsonRun();
+
+    await expect(runClaim(baseFlags(manifest, { json: true }), { client })).rejects.toThrow(
+      /already claimed cycle 7/,
+    );
+
+    expect(built).toEqual([]);
+    expect(result()).toMatchObject({
+      ok: false,
+      status: 'already_claimed',
+      error: { code: 'ALREADY_CLAIMED' },
+    });
+  });
+
+  it('refuses to run without --yes because it cannot prompt', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built } = fakeClient();
+    const result = captureJsonRun();
+
+    await expect(
+      runClaim(baseFlags(manifest, { json: true, yes: false }), { client }),
+    ).rejects.toThrow(/requires --yes/);
+
+    expect(built).toEqual([]);
+    expect(result()).toMatchObject({ ok: false, status: 'error', plan: null });
   });
 });

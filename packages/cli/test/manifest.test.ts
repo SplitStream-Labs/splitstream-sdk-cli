@@ -101,6 +101,14 @@ describe('candidateLocalPaths', () => {
 });
 
 describe('loadManifest source preference', () => {
+  it('does not need a cycle id when loading an explicit manifest path', async () => {
+    const path = writeManifestFile({ cycleId: 3 });
+
+    const loaded = await loadManifest({ manifestPath: path });
+
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
   it('uses an explicit --manifest path and never calls GitHub', async () => {
     const path = writeManifestFile({ cycleId: 3 });
     const remote = remoteFetch(fixtureManifestText(3));
@@ -196,9 +204,11 @@ describe('loadManifest remote branch', () => {
       throw new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com');
     };
 
-    await expect(loadManifest({ cycleId: 3, repo: REPO, fetchImpl })).rejects.toThrow(
-      /could not reach GitHub.*ENOTFOUND/s,
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl }),
     );
+    expect(error).not.toBeInstanceOf(ManifestNotFoundError);
+    expect(message).toMatch(/could not reach GitHub.*ENOTFOUND/s);
   });
 });
 
@@ -263,6 +273,21 @@ describe('loadManifest when nothing is found', () => {
       expect(message).toMatch(/manifests\/cycle-12\.json/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a filesystem read failure with its path instead of classifying it as missing', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'splitstream-manifest-read-'));
+    try {
+      const { error, message } = await rejection(
+        loadManifest({ cycleId: 3, manifestPath: directory }),
+      );
+
+      expect(error).not.toBeInstanceOf(ManifestNotFoundError);
+      expect(message).toContain(directory);
+      expect(message).toMatch(/could not read.*EISDIR/i);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 });

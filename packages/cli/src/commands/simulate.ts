@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   formatTokenAmountWithSeparators,
+  isValidStellarAddress,
   parseTokenAmount,
   truncateAddress,
 } from '@splitstream/sdk';
@@ -13,6 +14,7 @@ import {
   countIssuesByContributor,
   estimateAllocations,
   estimatePostCycleRootCost,
+  extractClosingIssueRefs,
   fetchMergedPullRequests,
   inferRepoSlug,
   parseRepoSlug,
@@ -20,7 +22,7 @@ import {
   type EstimatedAllocation,
   type MergedPullRequest,
 } from '../contributions.js';
-import { loadManifest } from '../manifest.js';
+import { ManifestNotFoundError, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 import { parseStrictIntFlag } from '../parse.js';
 
@@ -50,7 +52,23 @@ export interface SimulateFlags {
   map?: string;
   maxPrs?: string;
   json?: boolean;
+  explain?: boolean;
   verbose?: boolean;
+  configPath?: string;
+}
+
+export interface PullRequestProvenance {
+  readonly repo: string;
+  readonly number: number;
+  readonly url: string;
+  readonly author: string;
+  readonly closingIssues: readonly { number: number; url: string }[];
+}
+
+export interface ContributorProvenance {
+  readonly github: string;
+  readonly repos: readonly string[];
+  readonly pullRequests: readonly PullRequestProvenance[];
 }
 
 /** The full result of a dry run, independent of any I/O. */
@@ -67,6 +85,8 @@ export interface SimulationResult {
   readonly mergedPullRequests: number;
   /** Lower bound on `merged_at`, when a window was applied. */
   readonly since: string | null;
+  /** Present only when requested with `--explain`. */
+  readonly provenance?: readonly ContributorProvenance[];
 }
 
 /** Computes everything `simulate` prints. Pure: takes the PRs as input. */
@@ -79,6 +99,7 @@ export function buildSimulation(input: {
   since?: string;
   addressByHandle?: Readonly<Record<string, string>>;
   recordsPerContributor?: boolean;
+  explain?: boolean;
 }): SimulationResult {
   const contributors = countIssuesByContributor(input.pullRequests);
   const { allocations, dustRemainder, totalIssuesClosed } = estimateAllocations(
@@ -104,22 +125,74 @@ export function buildSimulation(input: {
     unmappedContributors: allocations.filter((entry) => entry.address === null).map((e) => e.github),
     mergedPullRequests: input.pullRequests.length,
     since: input.since ?? null,
+    ...(input.explain
+      ? {
+          provenance: contributors.map((contributor) => ({
+            github: contributor.github,
+            repos: contributor.repos,
+            pullRequests: contributor.pullRequests.map((pr) => {
+              if (!pr.author) {
+                throw new Error(
+                  `cannot explain pull request ${pr.repo}#${pr.number} without an author`,
+                );
+              }
+              return {
+                repo: pr.repo,
+                number: pr.number,
+                url: pr.url,
+                author: pr.author,
+                closingIssues: extractClosingIssueRefs(pr.body).map((number) => ({
+                  number,
+                  url: `https://github.com/${pr.repo}/issues/${number}`,
+                })),
+              };
+            }),
+          })),
+        }
+      : {}),
   };
+}
+
+function normalizeHandle(handle: string): string {
+  return handle.trim().replace(/^@+/, '').toLowerCase();
 }
 
 /** Reads a `{ "handle": "G..." }` address map, when one is supplied. */
 export function readAddressMap(path: string | undefined): Record<string, string> {
   if (!path) return {};
-  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`could not read address map at ${path}: ${message}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`the address map at ${path} is not valid JSON: ${message}`);
+  }
+
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error(`the address map at ${path} must be a JSON object of handle -> Stellar address`);
   }
+
   const map: Record<string, string> = {};
   for (const [handle, address] of Object.entries(parsed as Record<string, unknown>)) {
+    const normalized = normalizeHandle(handle);
     if (typeof address !== 'string') {
       throw new Error(`the address map at ${path} has a non-string address for "${handle}"`);
     }
-    map[handle] = address;
+    const trimmed = address.trim();
+    if (!isValidStellarAddress(trimmed)) {
+      throw new Error(`the address map at ${path} has an invalid Stellar address for "${handle}": "${address}"`);
+    }
+    map[normalized] = trimmed;
+    map[`@${normalized}`] = trimmed;
   }
   return map;
 }
@@ -155,13 +228,14 @@ function requestedRepos(flags: SimulateFlags): string[] {
  *
  * An explicit `--since` wins. Otherwise, for cycle *N* the boundary is the
  * `generatedAt` of cycle *N-1*'s manifest - the same source of truth
- * splitstream-actions uses. When that manifest cannot be read, no window is
- * applied and every merged PR is considered.
+ * splitstream-actions uses. When that manifest is missing, no window is
+ * applied and every merged PR is considered. Other manifest errors are fatal.
  */
 async function resolveSince(
   flags: SimulateFlags,
   cycleId: number | null,
   repos: readonly string[],
+  githubToken?: string,
 ): Promise<string | undefined> {
   if (flags.since !== undefined) {
     if (Number.isNaN(Date.parse(flags.since))) {
@@ -175,15 +249,20 @@ async function resolveSince(
       cycleId: cycleId - 1,
       ...(repos[0] ? { repo: repos[0] } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(githubToken ? { githubToken } : {}),
     });
     return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof ManifestNotFoundError) return undefined;
+    throw error;
   }
 }
 
 export async function runSimulate(flags: SimulateFlags): Promise<SimulationResult> {
-  const config = loadConfig({ verbose: flags.verbose === true });
+  const config = loadConfig({
+    verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
+  });
   const repos = requestedRepos(flags);
 
   let cycleId: number | null = null;
@@ -202,6 +281,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
         ...(repos[0] ? { repo: repos[0] } : {}),
         ...(flags.ref ? { gitRef: flags.ref } : {}),
+        ...(config.githubToken ? { githubToken: config.githubToken } : {}),
       });
       cycleId = loaded.manifest.cycleId;
       poolAmount = loaded.manifest.poolAmount;
@@ -209,7 +289,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         note(`Using manifest ${loaded.source} (cycle ${loaded.manifest.cycleId}).\n`),
       );
     } catch (error) {
-      if (flags.manifest) throw error;
+      if (flags.manifest || !(error instanceof ManifestNotFoundError)) throw error;
     }
   }
 
@@ -225,7 +305,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
     );
   }
 
-  const since = await resolveSince(flags, cycleId, repos);
+  const since = await resolveSince(flags, cycleId, repos, config.githubToken);
   const maxPrs = parsePositiveInt(flags.maxPrs, '--max-prs') ?? 300;
 
   const pullRequests = await fetchMergedPullRequests({
@@ -246,6 +326,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
     cycleId,
     ...(since ? { since } : {}),
     ...(Object.keys(addressByHandle).length > 0 ? { addressByHandle } : {}),
+    ...(flags.explain === true ? { explain: true } : {}),
   });
 }
 
@@ -340,9 +421,15 @@ export function registerSimulateCommand(program: Command): void {
     .option('--map <path>', 'JSON map of github handle -> Stellar address')
     .option('--max-prs <n>', 'maximum number of merged pull requests to consider', '300')
     .option('--json', 'print the result as JSON instead of a table')
-    .action(async (options: SimulateFlags) => {
-      const result = await runSimulate(options);
-      if (options.json) {
+    .option('--explain', 'print JSON with contributor and pull request provenance')
+    .action(async (options: SimulateFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runSimulate({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
+      if (options.json || options.explain) {
         process.stdout.write(`${serializeSimulation(result)}\n`);
         return;
       }
@@ -370,6 +457,7 @@ export function serializeSimulation(result: SimulationResult): string {
         amount: entry.amount.toString(),
       })),
       unmappedContributors: result.unmappedContributors,
+      ...(result.provenance ? { provenance: result.provenance } : {}),
       cost: {
         ...result.cost,
         classicFeeStroops: result.cost.classicFeeStroops.toString(),

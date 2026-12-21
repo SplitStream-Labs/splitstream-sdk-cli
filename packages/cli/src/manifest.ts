@@ -36,10 +36,12 @@ export class ManifestNotFoundError extends Error {
 /** Minimal text-fetch shape, injectable for tests. */
 export type FetchTextLike = (
   url: string,
+  init?: { headers: Record<string, string>; redirect: 'error' },
 ) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 
 export interface LoadManifestOptions {
-  cycleId: number;
+  /** Required unless an explicit manifest file path is supplied. */
+  cycleId?: number;
   /** Explicit path to a manifest JSON file. */
   manifestPath?: string;
   /** `owner/name` for a remote repository, or a local directory of a checkout. */
@@ -47,6 +49,8 @@ export interface LoadManifestOptions {
   /** Git ref to read from on a remote repository. */
   gitRef?: string;
   fetchImpl?: FetchTextLike;
+  /** Optional GitHub token with contents-read access for private manifests. */
+  githubToken?: string;
 }
 
 export interface LoadedManifest {
@@ -64,16 +68,18 @@ export interface LoadedManifest {
  */
 export function discoverManifestCycleIds(cwd: string = process.cwd()): number[] {
   const directory = join(cwd, MANIFEST_DIRECTORY);
-  if (!isDirectory(directory)) return [];
   try {
-    return readdirSync(directory)
-      .map((name) => /^cycle-(\d+)\.json$/.exec(name)?.[1] ?? /^(\d+)\.json$/.exec(name)?.[1])
+    const ids = readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => /^cycle-(\d+)\.json$/.exec(entry.name)?.[1] ?? /^(\d+)\.json$/.exec(entry.name)?.[1])
       .filter((value): value is string => value !== undefined)
       .map((value) => Number.parseInt(value, 10))
-      .filter((value) => Number.isInteger(value))
-      .sort((a, b) => a - b);
-  } catch {
-    return [];
+      .filter((value) => Number.isInteger(value));
+    return [...new Set(ids)].sort((a, b) => a - b);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+    throw error;
   }
 }
 
@@ -91,10 +97,11 @@ function readAndParse(path: string, source: ManifestNotFoundSource): LoadedManif
   try {
     json = readFileSync(path, 'utf8');
   } catch (error) {
-    throw new ManifestNotFoundError(
-      `could not read the manifest at ${path}: ${error instanceof Error ? error.message : String(error)}`,
-      source,
-    );
+    const reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      throw new ManifestNotFoundError(`no manifest found at ${path}: ${reason}`);
+    }
+    throw new Error(`could not read the manifest at ${path}: ${reason}`);
   }
   return { manifest: parseOrExplain(json, path), source: resolve(path), json };
 }
@@ -152,6 +159,12 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     return readAndParse(options.manifestPath, 'explicit-manifest');
   }
 
+  if (cycleId === undefined) {
+    throw new ManifestNotFoundError(
+      'a cycle id is required when locating a manifest without an explicit path',
+    );
+  }
+
   if (options.repo && looksLikeLocalRepo(options.repo)) {
     const found = localRepoManifest(options.repo, cycleId);
     if (found) return found;
@@ -163,33 +176,51 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
 
   if (options.repo) {
     const ref = options.gitRef ?? 'main';
-    const url = `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
+    const token = options.githubToken;
+    const url = token
+      ? `https://api.github.com/repos/${options.repo}/contents/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json?ref=${encodeURIComponent(ref)}`
+      : `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
     const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchTextLike);
     if (typeof fetchImpl !== 'function') {
-      throw new ManifestNotFoundError(
-        'no fetch implementation available; pass --manifest <path> instead',
-        'remote-repo',
-      );
+      throw new Error('no fetch implementation available; pass --manifest <path> instead');
     }
     let response: Awaited<ReturnType<FetchTextLike>>;
     try {
-      response = await fetchImpl(url);
+      response = token
+        ? await fetchImpl(url, {
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/vnd.github.raw+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+            },
+            redirect: 'error',
+          })
+        : await fetchImpl(url);
     } catch (error) {
-      throw new ManifestNotFoundError(
-        `could not reach GitHub for ${url}: ${error instanceof Error ? error.message : String(error)}`,
-        'remote-repo',
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `could not reach GitHub for ${url}: ${token ? detail.split(token).join('[REDACTED]') : detail}`,
       );
     }
     if (!response.ok) {
       throw new ManifestNotFoundError(
-        `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.`,
-        'remote-repo',
+        `GitHub returned HTTP ${response.status} for ${url}. Check --repo and --ref, or pass --manifest <path>.` +
+          ([401, 403, 404].includes(response.status)
+            ? ' Private repositories require a GITHUB_TOKEN with Contents: read access.'
+            : ''),
       );
     }
     // The body can only be read once: keep the text and hand the same string to
     // both the parser and the caller (a second `response.text()` rejects with
     // "Body is unusable").
-    const json = await response.text();
+    let json: string;
+    try {
+      json = await response.text();
+    } catch (error) {
+      throw new Error(
+        `could not read the manifest at ${url}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     return { manifest: parseOrExplain(json, url), source: url, json };
   }
 
