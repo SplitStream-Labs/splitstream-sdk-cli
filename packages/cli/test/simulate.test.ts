@@ -329,19 +329,68 @@ describe('readAddressMap', () => {
     expect(readAddressMap(undefined)).toEqual({});
   });
 
-  it('reads a handle -> address object', () => {
+  it('reads a handle -> address object and normalizes handles', () => {
     const path = writeManifestFile({ cycleId: 1 });
     const mapPath = `${path}.map.json`;
-    writeFileSync(mapPath, JSON.stringify({ ada: ADDRESS_A, '@grace': ADDRESS_B }), 'utf8');
-    expect(readAddressMap(mapPath)).toEqual({ ada: ADDRESS_A, '@grace': ADDRESS_B });
+    writeFileSync(mapPath, JSON.stringify({ '  @Ada  ': ADDRESS_A, Grace: ADDRESS_B }), 'utf8');
+    expect(readAddressMap(mapPath)).toEqual({
+      ada: ADDRESS_A,
+      '@ada': ADDRESS_A,
+      grace: ADDRESS_B,
+      '@grace': ADDRESS_B,
+    });
   });
 
-  it('rejects a JSON array or a non-string address', () => {
-    const path = writeManifestFile({ cycleId: 2 });
-    writeFileSync(`${path}.arr.json`, JSON.stringify([ADDRESS_A]), 'utf8');
-    expect(() => readAddressMap(`${path}.arr.json`)).toThrow(/must be a JSON object/);
+  it('accepts case-insensitive and @-prefixed lookups after normalization', () => {
+    const path = writeManifestFile({ cycleId: 1 });
+    const mapPath = `${path}.case.json`;
+    writeFileSync(mapPath, JSON.stringify({ '@MiXeD': ADDRESS_A }), 'utf8');
+    const map = readAddressMap(mapPath);
+    expect(map.mixed).toBe(ADDRESS_A);
+    expect(map['@mixed']).toBe(ADDRESS_A);
+  });
 
-    writeFileSync(`${path}.bad.json`, JSON.stringify({ ada: 12 }), 'utf8');
-    expect(() => readAddressMap(`${path}.bad.json`)).toThrow(/non-string address/);
+  it('rejects a missing map file with the path in the error', () => {
+    const missing = '/tmp/splitstream-no-such-map-163.json';
+    expect(() => readAddressMap(missing)).toThrow(missing);
+    expect(() => readAddressMap(missing)).toThrow(/could not read address map/);
+  });
+
+  it('rejects malformed JSON with the path in the error', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const mapPath = `${path}.broken.json`;
+    writeFileSync(mapPath, '{not json', 'utf8');
+    expect(() => readAddressMap(mapPath)).toThrow(mapPath);
+    expect(() => readAddressMap(mapPath)).toThrow(/not valid JSON/);
+  });
+
+  it('rejects non-object JSON with the path in the error', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const arrPath = `${path}.arr.json`;
+    writeFileSync(arrPath, JSON.stringify([ADDRESS_A]), 'utf8');
+    expect(() => readAddressMap(arrPath)).toThrow(arrPath);
+    expect(() => readAddressMap(arrPath)).toThrow(/must be a JSON object/);
+
+    const nullPath = `${path}.null.json`;
+    writeFileSync(nullPath, 'null', 'utf8');
+    expect(() => readAddressMap(nullPath)).toThrow(/must be a JSON object/);
+  });
+
+  it('rejects a non-string address and includes the map path and handle', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const badPath = `${path}.bad.json`;
+    writeFileSync(badPath, JSON.stringify({ ada: 12 }), 'utf8');
+    expect(() => readAddressMap(badPath)).toThrow(badPath);
+    expect(() => readAddressMap(badPath)).toThrow(/"ada"/);
+    expect(() => readAddressMap(badPath)).toThrow(/non-string address/);
+  });
+
+  it('rejects an invalid Stellar address and includes the map path and handle', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const badPath = `${path}.invalid-address.json`;
+    writeFileSync(badPath, JSON.stringify({ ada: 'not-a-stellar-address' }), 'utf8');
+    expect(() => readAddressMap(badPath)).toThrow(badPath);
+    expect(() => readAddressMap(badPath)).toThrow(/"ada"/);
+    expect(() => readAddressMap(badPath)).toThrow(/invalid Stellar address/);
   });
 });
