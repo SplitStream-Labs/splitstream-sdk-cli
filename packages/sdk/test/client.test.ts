@@ -14,7 +14,14 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError } from '../src/index.js';
+import {
+  SplitStreamClient,
+  SplitStreamError,
+  buildClaimProof,
+  bytesToHex,
+  merkleLeaf,
+  parseManifest,
+} from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -457,6 +464,40 @@ describe('buildClaimTx', () => {
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, -1n, ['00'.repeat(32)])).rejects.toThrow(
       /must not be negative/,
     );
+  });
+
+  it('builds a one-entry manifest claim end to end with an empty proof vector', async () => {
+    const amount = 1_000n;
+    const manifest = parseManifest({
+      cycleId: 3,
+      generatedAt: '2026-09-01T00:00:00.000Z',
+      poolAmount: amount.toString(),
+      totalIssuesClosed: 1,
+      dustRemainder: '0',
+      merkleRoot: bytesToHex(merkleLeaf(CONTRIBUTOR, amount)),
+      entries: [
+        { github: 'ada', stellar: CONTRIBUTOR, issuesClosed: 1, amount: amount.toString() },
+      ],
+    });
+    const claim = buildClaimProof(manifest, CONTRIBUTOR);
+    expect(claim.proof).toEqual([]);
+    expect(claim.rootMatches).toBe(true);
+
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '7'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, claim.amount, claim.proof);
+
+    const operation = tx.operations[0];
+    if (operation?.type !== 'invokeHostFunction') throw new Error('unexpected operation type');
+    if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('unexpected host function type');
+    }
+    expect(operation.func.invokeContract.functionName.toString()).toBe('credit_claim');
+    const proofArg = operation.func.invokeContract.args?.[3];
+    if (proofArg?.type !== 'scvVec') throw new Error('unexpected proof argument type');
+    expect(proofArg.vec ?? []).toHaveLength(0);
   });
 
   it('reports an unfunded source account clearly', async () => {
