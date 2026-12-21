@@ -27,10 +27,11 @@ time.
 
 `simulate` never touches the chain and needs none of the chain variables.
 
-A JSON config file is read from `SPLITSTREAM_CONFIG`, then
-`./splitstream.config.json`, then `~/.config/splitstream/config.json`. A file
-containing `devSecretKey`, `secretKey`, `secret`, `seed` or `stellarSecret` is
-rejected outright: a signing key is never read from a file.
+A JSON config file is read from `--config <path>` when given, otherwise from
+`SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then
+`~/.config/splitstream/config.json`. A file containing `devSecretKey`,
+`secretKey`, `secret`, `seed` or `stellarSecret` is rejected outright: a
+signing key is never read from a file.
 
 ## Dry-run a cycle
 

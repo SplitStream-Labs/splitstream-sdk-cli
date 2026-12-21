@@ -13,6 +13,7 @@ splitstream <command> --help
 
 | Flag | Meaning |
 | --- | --- |
+| `--config <path>` | Load configuration from a JSON file instead of `SPLITSTREAM_CONFIG` or the default paths |
 | `-v, --verbose` | Print stack traces and raw RPC detail on failure |
 | `-V, --version` | Output the version number |
 | `-h, --help` | Display help for a command |
@@ -30,10 +31,12 @@ splitstream <command> --help
 | `verify` | only with `--rpc-url` | Validate a manifest and optionally compare its root with the vault |
 
 Configuration precedence is flags, then `SPLITSTREAM_*` environment variables,
-then a JSON config file. `status`, `claim` and `report` accept
-`--rpc-url <url>`, `--network-passphrase <passphrase>`, `--vault <id>` and
-`--token <id>` to override the environment for one invocation. `simulate` does
-not, because it never touches the chain.
+then a JSON config file. The global `--config <path>` flag selects the config
+file and overrides `SPLITSTREAM_CONFIG` and the default candidate paths.
+`status`, `claim` and `report` accept `--rpc-url <url>`,
+`--network-passphrase <passphrase>`, `--vault <id>` and `--token <id>` to
+override the environment for one invocation. `simulate` does not, because it
+never touches the chain.
 
 `verify` runs locally without chain configuration when given `--manifest
 <path>` (or `--repo` with `--cycle`). It checks manifest syntax, issue totals,
@@ -42,6 +45,10 @@ Pass `--rpc-url` to compare the manifest root with the on-chain root; the
 network passphrase and contract IDs must also be configured.
 
 A command that fails prints one line and exits non-zero.
+
+Cycle ids are `u64` on-chain. Every `--cycle` flag accepts the full `u64`
+range without precision loss, and JSON output prints an id above
+`Number.MAX_SAFE_INTEGER` as a decimal string.
 
 ## `splitstream simulate`
 
@@ -96,6 +103,7 @@ liabilities, and shows `get_available_funds` (the sweepable surplus).
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 Cycle ranges are anchored on the highest cycle id that has a manifest in
 `manifests/`, so discovering recent cycles needs no extra contract call. A
@@ -118,6 +126,8 @@ transactions.
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root or total mismatch, or an open challenge window |
 | `-y, --yes` | off | Skip both confirmations and withdraw after claiming |
+| `--dry-run` | off | Run preflight checks and print the plan without building, signing or submitting transactions |
+| `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
 | `--no-withdraw` | withdraw offered | Stop after `credit_claim` |
 | `--json` | off | Print one JSON result on stdout; non-interactive, requires `--yes` |
@@ -125,60 +135,20 @@ transactions.
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 `--wallet` accepts only `local` or `hardware`. Without it you are prompted.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
 the local testnet key if one is configured, otherwise the connected Ledger
-device, matched against the manifest before anything is signed.
-With `--yes`, both confirmation prompts are skipped and the command submits
-`withdraw` after `credit_claim`. Pass `--no-withdraw` to leave the credited
-balance in the vault. Without `--yes`, declining the withdrawal prompt leaves
-the credit in the vault and does not submit a withdrawal.
+device, matched against the manifest before anything is signed. With
+`--dry-run`, no wallet is accessed: identify the claimant with `--contributor`
+or `SPLITSTREAM_DEV_SECRET_KEY`. The command still reads chain state and runs
+the normal preflight checks, then prints the plan (including proof length,
+manifest and on-chain roots, and challenge-window state) and exits before
+building or signing a transaction.
 
-### `claim --json`
-
-`--json` is for automation. It never prompts, so it requires `--yes`, and in this
-mode `--yes` approves both the `credit_claim` and the `withdraw` transaction
-(pass `--no-withdraw` to stop after `credit_claim`). Stdout carries exactly one
-JSON document; the human-readable progress goes to stderr. A refused or failed
-claim prints the same document with `"ok": false` and still exits non-zero.
-
-```json
-{
-  "schemaVersion": 1,
-  "ok": true,
-  "status": "success",
-  "plan": {
-    "network": "testnet",
-    "cycleId": 3,
-    "contributor": "G...",
-    "github": "ada",
-    "amount": "50000000",
-    "tokenDecimals": 7,
-    "manifestSource": "manifests/cycle-3.json",
-    "computedRoot": "…",
-    "manifestRoot": "…",
-    "rootMatches": true,
-    "onChainRoot": "…",
-    "onChainRootMatches": true,
-    "claimsOpen": true,
-    "claimsOpenAt": "2026-09-02T00:00:00.000Z"
-  },
-  "transactions": [
-    { "step": "credit_claim", "hash": "…", "explorerUrl": "https://…" },
-    { "step": "withdraw", "hash": "…", "explorerUrl": "https://…" }
-  ],
-  "error": null
-}
-```
-
-- `amount` is a base-unit integer string, never a float.
-- `status` is `success`, `refused` (a safety check stopped the claim before
-  signing), `already_claimed`, or `error`.
-- On failure `error` is `{ "code", "message" }`. Refusal codes are
-  `ROOT_MISMATCH`, `ON_CHAIN_ROOT_MISMATCH`, `CYCLE_NOT_POSTED`,
-  `CHALLENGE_WINDOW_OPEN` and `ALREADY_CLAIMED`; anything else is `ERROR`.
-- `plan` is `null` when the failure happened before the plan was built.
+`claim` has no `--json` flag. Its normal mode is an interactive signing flow;
+`--dry-run` prints a preflight plan instead.
 
 ## `splitstream report`
 
@@ -197,6 +167,7 @@ Generates the per-cycle markdown transparency report.
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.
@@ -236,6 +207,7 @@ splitstream status --contributor GABC...XYZ
 splitstream status --cycles 10 --json
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 splitstream report --cycle 3 --manifest manifests/cycle-3.json
 splitstream report --cycle 3 --stdout > report.md
 splitstream verify --manifest manifests/cycle-3.json

@@ -5,13 +5,16 @@ import {
   isClaimWindowOpen,
   isValidStellarAddress,
   truncateAddress,
+  type CycleId,
   type CycleInfo,
   type Manifest,
   type VestingInfo,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import { mapWithConcurrency } from '../concurrency.js';
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
+import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
@@ -31,15 +34,31 @@ export interface StatusFlags {
   contributor?: string;
   cycle?: string;
   cycles?: string;
+  concurrency?: string;
   manifest?: string;
   repo?: string;
   ref?: string;
   json?: boolean;
+  skipNetworkCheck?: boolean;
   verbose?: boolean;
 }
 
+const DEFAULT_STATUS_CONCURRENCY = 5;
+const MAX_STATUS_CONCURRENCY = 20;
+
+function parseConcurrency(value: string | undefined): number {
+  const concurrency =
+    value === undefined ? DEFAULT_STATUS_CONCURRENCY : Number.parseInt(value, 10);
+  if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > MAX_STATUS_CONCURRENCY) {
+    throw new Error(
+      `--concurrency must be an integer between 1 and ${MAX_STATUS_CONCURRENCY}, received "${value}"`,
+    );
+  }
+  return concurrency;
+}
+
 export interface CycleStatus {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Posted cycle record, or null when no root has been posted. */
   readonly info: CycleInfo | null;
   /** Whether the queried contributor has claimed, or null without one. */
@@ -51,16 +70,16 @@ export interface ContributorStatus {
   /** Amount sitting in the vault, claimed but not yet withdrawn. */
   readonly balance: bigint;
   readonly vesting: VestingInfo | null;
-  readonly claimedCycles: readonly number[];
+  readonly claimedCycles: readonly CycleId[];
   /** Posted, unclaimed cycles whose challenge window has elapsed. */
-  readonly pendingCycles: readonly number[];
+  readonly pendingCycles: readonly CycleId[];
   /** Posted cycles still inside the 24h challenge window. */
-  readonly challengeCycles: readonly number[];
+  readonly challengeCycles: readonly CycleId[];
 }
 
 export interface ManifestSummary {
   readonly source: string;
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly poolAmount: bigint;
   readonly totalIssuesClosed: number;
   readonly contributorCount: number;
@@ -74,6 +93,8 @@ export interface StatusResult {
   readonly vaultContractId: string;
   readonly tokenContractId: string;
   readonly tokenDecimals: number;
+  /** Payout token symbol read from the token contract, or null when unavailable. */
+  readonly tokenSymbol: string | null;
   /** Total token balance held by the vault, including liabilities. */
   readonly reserveBalance: bigint;
   /** Tokens above credited balances and vesting liability. */
@@ -94,13 +115,9 @@ export interface StatusResult {
  * anchor comes from the local `manifests/` directory when there is one, and
  * falls back to counting up from cycle 1. `--cycle` pins it exactly.
  */
-export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): number[] {
+export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): CycleId[] {
   if (flags.cycle !== undefined) {
-    const parsed = Number.parseInt(flags.cycle, 10);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`--cycle must be a non-negative integer, received "${flags.cycle}"`);
-    }
-    return [parsed];
+    return [parseCycleIdArg(flags.cycle)];
   }
 
   const count = flags.cycles === undefined ? 5 : Number.parseInt(flags.cycles, 10);
@@ -109,12 +126,16 @@ export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd())
   }
 
   const known = discoverManifestCycleIds(cwd);
-  const anchor = known.length > 0 ? (known[known.length - 1] as number) : count;
+  // When manifests exist, anchor to the most recent cycle id.
+  // When none exist, anchor at count - 1 so that --cycles N returns 0..N-1
+  // (cycle ids are zero-based).
+  const anchor = known.length > 0 ? (known[known.length - 1] as CycleId) : count - 1;
+  const anchorBig = BigInt(anchor);
 
-  const ids: number[] = [];
+  const ids: CycleId[] = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
-    const id = anchor - offset;
-    if (id >= 0) ids.push(id);
+    const id = anchorBig - BigInt(offset);
+    if (id >= 0n) ids.push(cycleIdFromBigInt(id));
   }
   return ids;
 }
@@ -125,29 +146,45 @@ export async function collectStatus(
   flags: StatusFlags,
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
+  githubToken?: string,
 ): Promise<StatusResult> {
   if (flags.contributor !== undefined && !isValidStellarAddress(flags.contributor)) {
     throw new Error(`Invalid Stellar address for --contributor: "${flags.contributor}"`);
   }
 
-  const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
-    await Promise.all([
-      client.getTokenDecimals(),
-      client.getReserveBalance(),
-      client.getAvailableFunds(),
-      client.getTotalCredited(),
-      client.getVestingReserved(),
-    ]);
+  const [
+    tokenDecimals,
+    tokenSymbol,
+    reserveBalance,
+    availableFunds,
+    totalCredited,
+    vestingReserved,
+  ] = await Promise.all([
+    client.getTokenDecimals(),
+    typeof client.getTokenSymbol === 'function'
+      ? client.getTokenSymbol().catch(() => null)
+      : Promise.resolve(null),
+    client.getReserveBalance(),
+    client.getAvailableFunds(),
+    client.getTotalCredited(),
+    client.getVestingReserved(),
+  ]);
   const cycleIds = resolveCycleIds(flags, cwd);
+  const concurrency = parseConcurrency(flags.concurrency);
 
-  const cycles: CycleStatus[] = [];
-  for (const cycleId of cycleIds) {
-    // Cycle ids are u64 on-chain; the SDK encodes them as u64.
-    const info = await client.getCycleInfo(cycleId);
-    const hasClaimed =
-      info !== null && flags.contributor ? await client.hasClaimed(cycleId, flags.contributor) : null;
-    cycles.push({ cycleId, info, hasClaimed });
-  }
+  const cycles: CycleStatus[] = await mapWithConcurrency(
+    cycleIds,
+    concurrency,
+    async (cycleId) => {
+      // Cycle ids are u64 on-chain; the SDK encodes them as u64.
+      const info = await client.getCycleInfo(cycleId);
+      const hasClaimed =
+        info !== null && flags.contributor
+          ? await client.hasClaimed(cycleId, flags.contributor)
+          : null;
+      return { cycleId, info, hasClaimed };
+    },
+  );
 
   let contributor: ContributorStatus | null = null;
   if (flags.contributor) {
@@ -184,6 +221,7 @@ export async function collectStatus(
       ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
       ...(flags.repo ? { repo: flags.repo } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(githubToken ? { githubToken } : {}),
     });
     manifest = {
       source: loaded.source,
@@ -205,6 +243,7 @@ export async function collectStatus(
   return {
     ...meta,
     tokenDecimals,
+    tokenSymbol,
     reserveBalance,
     availableFunds,
     totalCredited,
@@ -223,28 +262,32 @@ function shortRoot(root: string | null): string {
 /** One-word state of a posted cycle, including the challenge window. */
 export function cycleStatusText(cycle: CycleStatus): string {
   if (cycle.info === null) return 'not posted';
-  if (cycle.info.claimsStarted) return 'claims started';
-  if (isClaimWindowOpen(cycle.info)) return 'claims open';
+  const replaced = cycle.info.replaced ? 'replaced; ' : '';
+  if (cycle.info.claimsStarted) return `${replaced}claims started`;
+  if (isClaimWindowOpen(cycle.info)) return `${replaced}claims open`;
   const opensAt = new Date(Number(cycle.info.claimsOpenAt) * 1000).toISOString();
-  return `challenge window (opens ${opensAt})`;
+  return `${replaced}challenge window (opens ${opensAt})`;
 }
 
 export function printStatus(result: StatusResult): void {
   const decimals = result.tokenDecimals;
+  const unitSuffix = result.tokenSymbol ? ` ${result.tokenSymbol}` : '';
 
   process.stdout.write(`\n${heading(`SplitStream status - ${result.network}`)}\n`);
   process.stdout.write(`${label('rpc:')} ${result.rpcUrl}\n`);
   process.stdout.write(`${label('vault:')} ${result.vaultContractId}\n`);
-  process.stdout.write(`${label('token:')} ${result.tokenContractId}\n\n`);
+  process.stdout.write(
+    `${label('token:')} ${result.tokenContractId}${result.tokenSymbol ? ` (${result.tokenSymbol})` : ''}\n\n`,
+  );
 
   process.stdout.write(
     `${heading('Vault reserve')}\n${renderTable(
       ['metric', 'value'],
       [
-        ['token balance (on hand)', formatTokenAmountWithSeparators(result.reserveBalance, decimals)],
-        ['credited to contributors', formatTokenAmountWithSeparators(result.totalCredited, decimals)],
-        ['vesting liability', formatTokenAmountWithSeparators(result.vestingReserved, decimals)],
-        ['available funds (sweepable)', formatTokenAmountWithSeparators(result.availableFunds, decimals)],
+        ['token balance (on hand)', `${formatTokenAmountWithSeparators(result.reserveBalance, decimals)}${unitSuffix}`],
+        ['credited to contributors', `${formatTokenAmountWithSeparators(result.totalCredited, decimals)}${unitSuffix}`],
+        ['vesting liability', `${formatTokenAmountWithSeparators(result.vestingReserved, decimals)}${unitSuffix}`],
+        ['available funds (sweepable)', `${formatTokenAmountWithSeparators(result.availableFunds, decimals)}${unitSuffix}`],
         ['token decimals', String(decimals)],
       ],
     )}\n\n`,
@@ -280,15 +323,15 @@ export function printStatus(result: StatusResult): void {
     const vestingText =
       vesting === null
         ? 'none'
-        : `${formatTokenAmount(vesting.total - vesting.claimed, decimals)} unvested of ` +
-          `${formatTokenAmount(vesting.total, decimals)} (starts at ledger ${vesting.startLedger}, ` +
+        : `${formatTokenAmount(vesting.total - vesting.claimed, decimals)}${unitSuffix} unvested of ` +
+          `${formatTokenAmount(vesting.total, decimals)}${unitSuffix} (starts at ledger ${vesting.startLedger}, ` +
           `${vesting.durationLedgers} ledgers)`;
 
     process.stdout.write(
       `${heading(`Contributor ${truncateAddress(result.contributor.address)}`)}\n${renderTable(
         ['metric', 'value'],
         [
-          ['claimable in vault', formatTokenAmountWithSeparators(result.contributor.balance, decimals)],
+          ['claimable in vault', `${formatTokenAmountWithSeparators(result.contributor.balance, decimals)}${unitSuffix}`],
           ['vesting', vestingText],
           [
             'pending claimable cycles',
@@ -319,10 +362,10 @@ export function printStatus(result: StatusResult): void {
         ['metric', 'value'],
         [
           ['manifest', result.manifest.source],
-          ['pool funded', formatTokenAmountWithSeparators(result.manifest.poolAmount, decimals)],
+          ['pool funded', `${formatTokenAmountWithSeparators(result.manifest.poolAmount, decimals)}${unitSuffix}`],
           ['contributors', String(result.manifest.contributorCount)],
           ['issues closed', String(result.manifest.totalIssuesClosed)],
-          ['dust', formatTokenAmountWithSeparators(result.manifest.dustRemainder, decimals)],
+          ['dust', `${formatTokenAmountWithSeparators(result.manifest.dustRemainder, decimals)}${unitSuffix}`],
         ],
       )}\n`,
     );
@@ -357,7 +400,7 @@ export function serializeStatus(result: StatusResult): string {
       totalCredited: result.totalCredited.toString(),
       vestingReserved: result.vestingReserved.toString(),
       cycles: result.cycles.map((cycle) => ({
-        cycleId: cycle.cycleId,
+        cycleId: cycleIdToJson(cycle.cycleId),
         hasClaimed: cycle.hasClaimed,
         info: cycle.info
           ? {
@@ -373,7 +416,7 @@ export function serializeStatus(result: StatusResult): string {
       manifest: result.manifest
         ? {
             source: result.manifest.source,
-            cycleId: result.manifest.cycleId,
+            cycleId: cycleIdToJson(result.manifest.cycleId),
             poolAmount: result.manifest.poolAmount.toString(),
             totalIssuesClosed: result.manifest.totalIssuesClosed,
             contributorCount: result.manifest.contributorCount,
@@ -383,6 +426,9 @@ export function serializeStatus(result: StatusResult): string {
       contributor: result.contributor
         ? {
             ...result.contributor,
+            claimedCycles: result.contributor.claimedCycles.map(cycleIdToJson),
+            pendingCycles: result.contributor.pendingCycles.map(cycleIdToJson),
+            challengeCycles: result.contributor.challengeCycles.map(cycleIdToJson),
             balance: result.contributor.balance.toString(),
             vesting: result.contributor.vesting
               ? {
@@ -408,6 +454,7 @@ export function registerStatusCommand(program: Command): void {
     .option('--contributor <G...>', 'contributor address to report on')
     .option('--cycle <id>', 'show a single cycle instead of a range')
     .option('--cycles <n>', 'how many recent cycles to show', '5')
+    .option('--concurrency <n>', 'parallel contract reads', String(DEFAULT_STATUS_CONCURRENCY))
     .option('--manifest <path>', 'manifest supplying the last cycle summary')
     .option('--repo <owner/name>', 'repository to fetch the manifest from')
     .option('--ref <ref>', 'git ref to read manifests from', 'main')
@@ -416,23 +463,44 @@ export function registerStatusCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: StatusFlags & Record<string, string | undefined>) => {
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
+    .action(async (options: StatusFlags & Record<string, string | boolean | undefined>, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const rpcUrlOverride =
+        typeof options.rpcUrl === 'string'
+          ? options.rpcUrl
+          : typeof options['rpc-url'] === 'string'
+            ? options['rpc-url']
+            : undefined;
+      const passphraseOverride =
+        typeof options.networkPassphrase === 'string'
+          ? options.networkPassphrase
+          : typeof options['network-passphrase'] === 'string'
+            ? options['network-passphrase']
+            : undefined;
+      const vaultOverride = typeof options.vault === 'string' ? options.vault : undefined;
+      const tokenOverride = typeof options.token === 'string' ? options.token : undefined;
       const config = loadConfig({
-        verbose: options.verbose === true,
-        ...(options['rpc-url'] ? { rpcUrl: options['rpc-url'] } : {}),
-        ...(options['network-passphrase'] ? { networkPassphrase: options['network-passphrase'] } : {}),
-        ...(options.vault ? { vaultContractId: options.vault } : {}),
-        ...(options.token ? { tokenContractId: options.token } : {}),
+        verbose: globals.verbose === true || options.verbose === true,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(rpcUrlOverride ? { rpcUrl: rpcUrlOverride } : {}),
+        ...(passphraseOverride ? { networkPassphrase: passphraseOverride } : {}),
+        ...(vaultOverride ? { vaultContractId: vaultOverride } : {}),
+        ...(tokenOverride ? { tokenContractId: tokenOverride } : {}),
+        ...(options.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
       });
       const chain = requireChainConfig(config);
-      const client = new SplitStreamClient(chain);
+      const client = new SplitStreamClient({
+        ...chain,
+        verifyNetwork: !config.skipNetworkCheck,
+      });
 
       const result = await collectStatus(client, options, {
         network: networkLabel(chain.networkPassphrase),
         rpcUrl: chain.rpcUrl,
         vaultContractId: chain.vaultContractId,
         tokenContractId: chain.tokenContractId,
-      });
+      }, process.cwd(), config.githubToken);
 
       if (options.json) {
         process.stdout.write(`${serializeStatus(result)}\n`);
