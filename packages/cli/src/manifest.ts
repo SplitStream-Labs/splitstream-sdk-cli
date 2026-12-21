@@ -113,10 +113,6 @@ function isDirectory(path: string): boolean {
   }
 }
 
-function looksLikeLocalRepo(repo: string): boolean {
-  return isDirectory(repo) || existsSync(repo);
-}
-
 function localRepoManifest(repo: string, cycleId: number): LoadedManifest | null {
   for (const candidate of candidateLocalPaths(cycleId, repo)) {
     if (existsSync(candidate)) return readAndParse(candidate);
@@ -145,11 +141,18 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     );
   }
 
-  if (options.repo && looksLikeLocalRepo(options.repo)) {
+  if (options.repo && isDirectory(options.repo)) {
     const found = localRepoManifest(options.repo, cycleId);
     if (found) return found;
     throw new ManifestNotFoundError(
       `no cycle-${cycleId}.json found under ${join(options.repo, MANIFEST_DIRECTORY)}`,
+    );
+  }
+
+  if (options.repo && existsSync(options.repo)) {
+    throw new Error(
+      `--repo must be a directory or an "owner/name" slug, received the file "${options.repo}". ` +
+        'Pass a manifest file with --manifest <path> instead.',
     );
   }
 

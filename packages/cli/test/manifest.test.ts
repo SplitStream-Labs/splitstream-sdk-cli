@@ -138,6 +138,54 @@ describe('loadManifest source preference', () => {
   });
 });
 
+describe('loadManifest --repo path handling', () => {
+  it('rejects a manifest file passed as --repo and points to --manifest', async () => {
+    const file = writeManifestFile({ cycleId: 3 });
+    const remote = remoteFetch(fixtureManifestText(3));
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: file, fetchImpl: remote.fetchImpl }),
+    );
+
+    expect(error).not.toBeInstanceOf(ManifestNotFoundError);
+    expect(message).toMatch(/--repo must be a directory/);
+    expect(message).toContain(file);
+    expect(message).toMatch(/--manifest/);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it('rejects a relative manifest file passed as --repo from the working directory', async () => {
+    const cwd = manifestDirectory([3]);
+    const repoFile = join('manifests', 'cycle-3.json');
+    const remote = remoteFetch(fixtureManifestText(3));
+    try {
+      const { error, message } = await rejection(
+        withCwd(cwd, () => loadManifest({ cycleId: 3, repo: repoFile, fetchImpl: remote.fetchImpl })),
+      );
+
+      expect(error).not.toBeInstanceOf(ManifestNotFoundError);
+      expect(message).toMatch(/--repo must be a directory/);
+      expect(message).toContain(repoFile);
+      expect(remote.calls).toEqual([]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('still reports a missing manifest under an existing local directory', async () => {
+    const checkout = manifestDirectory([4]);
+    const remote = remoteFetch('{}');
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: checkout, fetchImpl: remote.fetchImpl }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestNotFoundError);
+    expect(message).toContain(join(checkout, 'manifests'));
+    expect(remote.calls).toEqual([]);
+  });
+});
+
 describe('loadManifest remote branch', () => {
   it('reads the manifest from raw.githubusercontent.com at the given ref', async () => {
     const body = fixtureManifestText(3);
