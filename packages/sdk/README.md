@@ -71,7 +71,7 @@ Reads are read-only simulations. They need no funded account.
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above both liabilities — the most a sweep can move |
 
-Cycle ids are `u64` on-chain and the client encodes them that way. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
+Cycle ids are `u64` on-chain and the client accepts `number | bigint`, encoding them as `u64`. Use a `bigint` for an id above `Number.MAX_SAFE_INTEGER`; `parseManifest` returns a `bigint` for such ids. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
 
 ### Unsigned transactions
 
@@ -81,7 +81,7 @@ Cycle ids are `u64` on-chain and the client encodes them that way. A posted root
 | `buildWithdrawTx(contributor)` | `withdraw` |
 | `buildClaimVestedTx(contributor)` | `claim_vested` |
 
-Each returns an assembled, **unsigned** transaction with the footprint and resource fees already simulated. `buildClaimTx` rejects a negative amount or an empty proof before touching the network.
+Each returns an assembled, **unsigned** transaction with the footprint and resource fees already simulated. `buildClaimTx` rejects a negative amount before touching the network. An empty proof is valid for a single-leaf cycle: the leaf is its own root, so `buildClaimProof` returns `[]` and the transaction carries an empty proof vector.
 
 `submitSigned(signedXdr)` decodes the envelope against the client's passphrase, submits it and polls until the transaction is final, returning `{ hash, status }` where `status` is `'SUCCESS'` or `'FAILED'`. On failure it raises `SplitStreamError` with the contract's error code decoded into a name when the diagnostics carry one.
 

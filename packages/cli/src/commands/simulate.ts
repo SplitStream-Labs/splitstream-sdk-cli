@@ -5,6 +5,7 @@ import {
   isValidStellarAddress,
   parseTokenAmount,
   truncateAddress,
+  type CycleId,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 import chalk from 'chalk';
@@ -22,6 +23,7 @@ import {
   type EstimatedAllocation,
   type MergedPullRequest,
 } from '../contributions.js';
+import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { ManifestNotFoundError, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
@@ -73,7 +75,7 @@ export interface ContributorProvenance {
 /** The full result of a dry run, independent of any I/O. */
 export interface SimulationResult {
   readonly repos: readonly string[];
-  readonly cycleId: number | null;
+  readonly cycleId: CycleId | null;
   readonly poolAmount: bigint;
   readonly tokenDecimals: number;
   readonly totalIssuesClosed: number;
@@ -94,7 +96,7 @@ export function buildSimulation(input: {
   pullRequests: readonly MergedPullRequest[];
   poolAmount: bigint;
   tokenDecimals: number;
-  cycleId: number | null;
+  cycleId: CycleId | null;
   since?: string;
   addressByHandle?: Readonly<Record<string, string>>;
   recordsPerContributor?: boolean;
@@ -242,7 +244,7 @@ function requestedRepos(flags: SimulateFlags): string[] {
  */
 async function resolveSince(
   flags: SimulateFlags,
-  cycleId: number | null,
+  cycleId: CycleId | null,
   repos: readonly string[],
   githubToken?: string,
 ): Promise<string | undefined> {
@@ -252,10 +254,10 @@ async function resolveSince(
     }
     return flags.since;
   }
-  if (cycleId === null || cycleId <= 0) return undefined;
+  if (cycleId === null || BigInt(cycleId) <= 0n) return undefined;
   try {
     const previous = await loadManifest({
-      cycleId: cycleId - 1,
+      cycleId: cycleIdFromBigInt(BigInt(cycleId) - 1n),
       ...(repos[0] ? { repo: repos[0] } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
       ...(githubToken ? { githubToken } : {}),
@@ -274,15 +276,11 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
   });
   const repos = requestedRepos(flags);
 
-  let cycleId: number | null = null;
+  let cycleId: CycleId | null = null;
   let poolAmount: bigint | null = null;
 
   if (flags.cycle !== undefined) {
-    const parsed = Number.parseInt(flags.cycle, 10);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`--cycle must be a non-negative integer, received "${flags.cycle}"`);
-    }
-    cycleId = parsed;
+    cycleId = parseCycleIdArg(flags.cycle);
   }
 
   // A manifest supplies the cycle id and pool. It never supplies token
@@ -455,7 +453,7 @@ export function serializeSimulation(result: SimulationResult): string {
   return JSON.stringify(
     {
       repos: result.repos,
-      cycleId: result.cycleId,
+      cycleId: result.cycleId === null ? null : cycleIdToJson(result.cycleId),
       poolAmount: result.poolAmount.toString(),
       tokenDecimals: result.tokenDecimals,
       totalIssuesClosed: result.totalIssuesClosed,

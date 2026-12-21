@@ -160,7 +160,7 @@ const { hash } = await client.submitSigned(signedXdr);
 
 Reads: `getBalance`, `getCycleInfo`, `getCycleRoot`, `hasClaimed`, `getVesting`, `getTokenDecimals`, `getReserveBalance`, `getTotalCredited`, `getVestingReserved`, `getAvailableFunds`.
 Builds: `buildClaimTx`, `buildWithdrawTx`, `buildClaimVestedTx`.
-Cycle ids are `u64` on-chain and encoded as such; `getCycleInfo` decodes the vault's `CycleInfo` record (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), while `getCycleRoot` remains as a convenience alias.
+Cycle ids are `u64` on-chain and accepted as `number | bigint`; pass a `bigint` for values above `Number.MAX_SAFE_INTEGER`. The client encodes them as `u64`; `getCycleInfo` decodes the vault's `CycleInfo` record (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), while `getCycleRoot` remains as a convenience alias.
 The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMerkleProof`, `computeMerkleRoot`), amount formatting (`formatTokenAmount`, `parseTokenAmount`), manifest parsing (`parseManifest`) and contract-error decoding (`SplitStreamError`).
 
 ## Command reference
