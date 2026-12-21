@@ -13,11 +13,37 @@ export class ManifestNotFoundError extends Error {
   }
 }
 
+/** Raised when a remote manifest response exceeds the allowed size. */
+export class ManifestTooLargeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManifestTooLargeError';
+  }
+}
+
+/** Default maximum size of a remote manifest response, in bytes (2 MiB). */
+export const DEFAULT_MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+
+/** Minimal byte-stream reader used to bound remote response reads. */
+export interface ManifestBodyReader {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel?(reason?: unknown): Promise<void> | void;
+}
+
+/** Minimal response shape for a remote manifest fetch. */
+export interface ManifestFetchResponse {
+  ok: boolean;
+  status: number;
+  text(): Promise<string>;
+  headers?: { get(name: string): string | null };
+  body?: { getReader(): ManifestBodyReader } | null;
+}
+
 /** Minimal text-fetch shape, injectable for tests. */
 export type FetchTextLike = (
   url: string,
   init?: { headers: Record<string, string>; redirect: 'error' },
-) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+) => Promise<ManifestFetchResponse>;
 
 export interface LoadManifestOptions {
   /** Required unless an explicit manifest file path is supplied. */
@@ -29,6 +55,8 @@ export interface LoadManifestOptions {
   /** Git ref to read from on a remote repository. */
   gitRef?: string;
   fetchImpl?: FetchTextLike;
+  /** Maximum size in bytes accepted for a remote manifest response (default 2 MiB). */
+  maxManifestBytes?: number;
   /** Optional GitHub token with contents-read access for private manifests. */
   githubToken?: string;
 }
@@ -124,6 +152,68 @@ function localRepoManifest(repo: string, cycleId: number): LoadedManifest | null
   return null;
 }
 
+function tooLargeError(url: string, bytes: number, maxBytes: number): ManifestTooLargeError {
+  return new ManifestTooLargeError(
+    `the manifest at ${url} is too large: ${bytes} bytes exceeds the limit of ${maxBytes} bytes. ` +
+      'Check --repo and --ref, or pass --manifest <path> for a local file.',
+  );
+}
+
+/**
+ * Reads a remote response body without ever holding more than `maxBytes` of it.
+ * Uses `content-length` when present, a streaming reader when available, and
+ * falls back to `text()` with a byte-length check for simpler fetch stubs.
+ */
+async function readRemoteManifestText(
+  response: ManifestFetchResponse,
+  url: string,
+  maxBytes: number,
+): Promise<string> {
+  const declared = response.headers?.get('content-length');
+  if (declared !== undefined && declared !== null && declared.trim() !== '') {
+    const declaredBytes = Number(declared);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      throw tooLargeError(url, declaredBytes, maxBytes);
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel?.();
+          } catch {
+            // Best-effort cancellation; the size error is what matters.
+          }
+          throw tooLargeError(url, total, maxBytes);
+        }
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+      chunks.push(decoder.decode());
+      return chunks.join('');
+    } catch (error) {
+      if (error instanceof ManifestTooLargeError) throw error;
+      throw error;
+    }
+  }
+
+  const text = await response.text();
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > maxBytes) {
+    throw tooLargeError(url, bytes, maxBytes);
+  }
+  return text;
+}
+
 /**
  * Loads a cycle manifest, in this order of preference:
  *
@@ -156,6 +246,12 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   if (options.repo) {
     const ref = options.gitRef ?? 'main';
     const token = options.githubToken;
+    const maxManifestBytes = options.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
+    if (!Number.isInteger(maxManifestBytes) || maxManifestBytes <= 0) {
+      throw new Error(
+        `invalid maxManifestBytes value of ${maxManifestBytes}: expected a positive integer number of bytes`,
+      );
+    }
     const url = token
       ? `https://api.github.com/repos/${options.repo}/contents/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json?ref=${encodeURIComponent(ref)}`
       : `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
@@ -194,8 +290,9 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     // "Body is unusable").
     let json: string;
     try {
-      json = await response.text();
+      json = await readRemoteManifestText(response, url, maxManifestBytes);
     } catch (error) {
+      if (error instanceof ManifestTooLargeError) throw error;
       throw new Error(
         `could not read the manifest at ${url}: ${error instanceof Error ? error.message : String(error)}`,
       );
