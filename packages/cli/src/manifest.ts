@@ -67,7 +67,7 @@ export function candidateLocalPaths(cycleId: number, cwd: string = process.cwd()
   ];
 }
 
-function readAndParse(path: string, expectedCycleId: number): LoadedManifest {
+function readAndParse(path: string, expectedCycleId?: number): LoadedManifest {
   let json: string;
   try {
     json = readFileSync(path, 'utf8');
@@ -79,7 +79,7 @@ function readAndParse(path: string, expectedCycleId: number): LoadedManifest {
   return { manifest: parseOrExplain(json, path, expectedCycleId), source: resolve(path), json };
 }
 
-function parseOrExplain(json: string, source: string, expectedCycleId: number): Manifest {
+function parseOrExplain(json: string, source: string, expectedCycleId?: number): Manifest {
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -97,7 +97,7 @@ function parseOrExplain(json: string, source: string, expectedCycleId: number): 
     }
     throw error;
   }
-  if (manifest.cycleId !== expectedCycleId) {
+  if (expectedCycleId !== undefined && manifest.cycleId !== expectedCycleId) {
     throw new ManifestParseError(
       `${source}: manifest cycleId is ${manifest.cycleId}, expected ${expectedCycleId}`,
     );
