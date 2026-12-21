@@ -1,17 +1,43 @@
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildSimulation,
   readAddressMap,
-  requestedRepos,
+  runSimulate,
   serializeSimulation,
 } from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
 import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
+import { stubSimulationFetch } from './simulate-helpers.js';
 
 const REPO = 'splitstream/splitstream-actions';
+
+async function withLocalRepo<T>(
+  manifestBody: string | undefined,
+  run: (manifestPath: string) => Promise<T>,
+): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), 'splitstream-simulate-local-'));
+  const manifestPath = join(root, 'owner', 'name', 'manifests', 'cycle-6.json');
+  mkdirSync(join(root, 'owner', 'name', 'manifests'), { recursive: true });
+  if (manifestBody !== undefined) writeFileSync(manifestPath, manifestBody, 'utf8');
+
+  const previousCwd = process.cwd();
+  process.chdir(root);
+  try {
+    return await run(manifestPath);
+  } finally {
+    process.chdir(previousCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function pullRequest(overrides: Partial<MergedPullRequest> = {}): MergedPullRequest {
   return {
@@ -132,6 +158,92 @@ describe('buildSimulation', () => {
   });
 });
 
+describe('runSimulate manifest errors', () => {
+  it.each([
+    { body: '{not json', reason: /not valid JSON/ },
+    { body: '{}', reason: /manifest\.entries is required/ },
+  ])('surfaces an invalid implicit current-cycle manifest ($body)', async ({ body, reason }) => {
+    stubSimulationFetch({ 6: { status: 200, body } });
+
+    let error: unknown;
+    try {
+      await runSimulate({ cycle: '6', pool: '1', repo: [REPO] });
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) throw new Error('expected invalid manifest to reject');
+    expect(error.message).toMatch(/raw\.githubusercontent\.com\/.*cycle-6\.json/);
+    expect(error.message).toMatch(reason);
+  });
+
+  it('still proceeds when the implicit current-cycle manifest is genuinely missing', async () => {
+    stubSimulationFetch({ 6: { status: 404 }, 5: { status: 404 } });
+
+    const result = await runSimulate({ cycle: '6', pool: '1', repo: [REPO] });
+
+    expect(result.cycleId).toBe(6);
+    expect(result.since).toBeNull();
+  });
+
+  it('still proceeds when the local implicit current-cycle manifest is missing', async () => {
+    stubSimulationFetch({});
+
+    await withLocalRepo(undefined, async () => {
+      const result = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: ['owner/name'],
+      });
+
+      expect(result.cycleId).toBe(6);
+      expect(result.since).toBeNull();
+    });
+  });
+
+  it.each([
+    { body: '{not json', reason: /not valid JSON/ },
+    { body: '{}', reason: /manifest\.entries is required/ },
+  ])('surfaces an invalid local implicit manifest ($body)', async ({ body, reason }) => {
+    await withLocalRepo(body, async () => {
+      const error = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: ['owner/name'],
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('expected invalid manifest to reject');
+      expect(error.message).toContain('owner/name/manifests/cycle-6.json');
+      expect(error.message).toMatch(reason);
+    });
+  });
+
+  it('surfaces a local implicit manifest read error with its path and reason', async () => {
+    await withLocalRepo(undefined, async (manifestPath) => {
+      mkdirSync(manifestPath);
+
+      const error = await runSimulate({
+        cycle: '6',
+        pool: '1',
+        repo: ['owner/name'],
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('expected manifest read to reject');
+      expect(error.message).toContain('owner/name/manifests/cycle-6.json');
+      expect(error.message).toMatch(/could not read.*EISDIR/i);
+    });
+  });
+});
+
 describe('serializeSimulation', () => {
   it('encodes every amount as a decimal string, never as a JSON number', () => {
     const result = buildSimulation({
@@ -147,6 +259,7 @@ describe('serializeSimulation', () => {
     expect(parsed.poolAmount).toBe('900719925474099300');
     expect(parsed.dustRemainder).toBe('0');
     expect(parsed.totalIssuesClosed).toBe(1);
+    expect(parsed).not.toHaveProperty('provenance');
 
     const allocations = parsed.allocations as Record<string, unknown>[];
     expect(allocations[0]?.amount).toBe('900719925474099300');
@@ -156,6 +269,59 @@ describe('serializeSimulation', () => {
     const cost = parsed.cost as Record<string, unknown>;
     expect(typeof cost.totalStroops).toBe('string');
   });
+
+  it('includes contributor, repository, pull request and closing issue provenance when requested', () => {
+    const parsed = JSON.parse(
+      serializeSimulation(
+        buildSimulation({
+          repos: [REPO, 'acme/widgets'],
+          cycleId: 4,
+          poolAmount: 100n,
+          tokenDecimals: 7,
+          explain: true,
+          pullRequests: [
+            pullRequest({
+              number: 17,
+              url: `https://github.com/${REPO}/pull/17`,
+              body: 'Closes #1 and fixes #2',
+            }),
+            pullRequest({
+              repo: 'acme/widgets',
+              number: 9,
+              url: 'https://github.com/acme/widgets/pull/9',
+              body: 'Resolves #5',
+            }),
+          ],
+        }),
+      ),
+    ) as Record<string, unknown>;
+
+    expect(parsed.provenance).toEqual([
+      {
+        github: 'ada',
+        repos: [REPO, 'acme/widgets'],
+        pullRequests: [
+          {
+            repo: REPO,
+            number: 17,
+            url: `https://github.com/${REPO}/pull/17`,
+            author: 'ada',
+            closingIssues: [
+              { number: 1, url: `https://github.com/${REPO}/issues/1` },
+              { number: 2, url: `https://github.com/${REPO}/issues/2` },
+            ],
+          },
+          {
+            repo: 'acme/widgets',
+            number: 9,
+            url: 'https://github.com/acme/widgets/pull/9',
+            author: 'ada',
+            closingIssues: [{ number: 5, url: 'https://github.com/acme/widgets/issues/5' }],
+          },
+        ],
+      },
+    ]);
+  });
 });
 
 describe('readAddressMap', () => {
@@ -163,20 +329,69 @@ describe('readAddressMap', () => {
     expect(readAddressMap(undefined)).toEqual({});
   });
 
-  it('reads a handle -> address object', () => {
+  it('reads a handle -> address object and normalizes handles', () => {
     const path = writeManifestFile({ cycleId: 1 });
     const mapPath = `${path}.map.json`;
-    writeFileSync(mapPath, JSON.stringify({ ada: ADDRESS_A, '@grace': ADDRESS_B }), 'utf8');
-    expect(readAddressMap(mapPath)).toEqual({ ada: ADDRESS_A, '@grace': ADDRESS_B });
+    writeFileSync(mapPath, JSON.stringify({ '  @Ada  ': ADDRESS_A, Grace: ADDRESS_B }), 'utf8');
+    expect(readAddressMap(mapPath)).toEqual({
+      ada: ADDRESS_A,
+      '@ada': ADDRESS_A,
+      grace: ADDRESS_B,
+      '@grace': ADDRESS_B,
+    });
   });
 
-  it('rejects a JSON array or a non-string address', () => {
-    const path = writeManifestFile({ cycleId: 2 });
-    writeFileSync(`${path}.arr.json`, JSON.stringify([ADDRESS_A]), 'utf8');
-    expect(() => readAddressMap(`${path}.arr.json`)).toThrow(/must be a JSON object/);
+  it('accepts case-insensitive and @-prefixed lookups after normalization', () => {
+    const path = writeManifestFile({ cycleId: 1 });
+    const mapPath = `${path}.case.json`;
+    writeFileSync(mapPath, JSON.stringify({ '@MiXeD': ADDRESS_A }), 'utf8');
+    const map = readAddressMap(mapPath);
+    expect(map.mixed).toBe(ADDRESS_A);
+    expect(map['@mixed']).toBe(ADDRESS_A);
+  });
 
-    writeFileSync(`${path}.bad.json`, JSON.stringify({ ada: 12 }), 'utf8');
-    expect(() => readAddressMap(`${path}.bad.json`)).toThrow(/non-string address/);
+  it('rejects a missing map file with the path in the error', () => {
+    const missing = '/tmp/splitstream-no-such-map-163.json';
+    expect(() => readAddressMap(missing)).toThrow(missing);
+    expect(() => readAddressMap(missing)).toThrow(/could not read address map/);
+  });
+
+  it('rejects malformed JSON with the path in the error', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const mapPath = `${path}.broken.json`;
+    writeFileSync(mapPath, '{not json', 'utf8');
+    expect(() => readAddressMap(mapPath)).toThrow(mapPath);
+    expect(() => readAddressMap(mapPath)).toThrow(/not valid JSON/);
+  });
+
+  it('rejects non-object JSON with the path in the error', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const arrPath = `${path}.arr.json`;
+    writeFileSync(arrPath, JSON.stringify([ADDRESS_A]), 'utf8');
+    expect(() => readAddressMap(arrPath)).toThrow(arrPath);
+    expect(() => readAddressMap(arrPath)).toThrow(/must be a JSON object/);
+
+    const nullPath = `${path}.null.json`;
+    writeFileSync(nullPath, 'null', 'utf8');
+    expect(() => readAddressMap(nullPath)).toThrow(/must be a JSON object/);
+  });
+
+  it('rejects a non-string address and includes the map path and handle', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const badPath = `${path}.bad.json`;
+    writeFileSync(badPath, JSON.stringify({ ada: 12 }), 'utf8');
+    expect(() => readAddressMap(badPath)).toThrow(badPath);
+    expect(() => readAddressMap(badPath)).toThrow(/"ada"/);
+    expect(() => readAddressMap(badPath)).toThrow(/non-string address/);
+  });
+
+  it('rejects an invalid Stellar address and includes the map path and handle', () => {
+    const path = writeManifestFile({ cycleId: 2 });
+    const badPath = `${path}.invalid-address.json`;
+    writeFileSync(badPath, JSON.stringify({ ada: 'not-a-stellar-address' }), 'utf8');
+    expect(() => readAddressMap(badPath)).toThrow(badPath);
+    expect(() => readAddressMap(badPath)).toThrow(/"ada"/);
+    expect(() => readAddressMap(badPath)).toThrow(/invalid Stellar address/);
   });
 });
 

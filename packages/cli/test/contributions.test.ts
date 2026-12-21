@@ -4,9 +4,7 @@ import {
   countIssuesByContributor,
   estimateAllocations,
   extractClosingIssueRefs,
-  fetchMergedPullRequests,
-  normalizeRepoSlugs,
-  type FetchLike,
+  parseRepoSlug,
   type MergedPullRequest,
 } from '../src/contributions.js';
 import { ADDRESS_A } from './fixtures.js';
@@ -117,55 +115,33 @@ describe('estimateAllocations', () => {
   });
 });
 
-describe('normalizeRepoSlugs', () => {
-  it('normalizes and deduplicates repo slugs while preserving first-seen order', () => {
-    expect(
-      normalizeRepoSlugs([
-        'Org/B',
-        'org/a',
-        'org/b',
-        'https://github.com/ORG/A.git',
-        '  org/c  ',
-      ]),
-    ).toEqual(['org/b', 'org/a', 'org/c']);
+describe('parseRepoSlug', () => {
+  it('parses HTTP(S) GitHub URLs with trailing slashes, .git, queries, and fragments', () => {
+    expect(parseRepoSlug('https://github.com/owner/repo')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo/')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git/')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo?tab=readme-ov-file')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo#readme')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git/?ref=main#top')).toBe('owner/repo');
+    expect(parseRepoSlug('http://www.github.com/owner/repo/')).toBe('owner/repo');
   });
-});
 
-describe('fetchMergedPullRequests', () => {
-  it('fetches duplicate --repo values only once in first-seen order', async () => {
-    const fetchedUrls: string[] = [];
-    const fetchImpl: FetchLike = async (url) => {
-      fetchedUrls.push(url);
-      const repoMatch = /\/repos\/([^/]+\/[^/]+)\/pulls/.exec(url);
-      const repo = repoMatch?.[1] ?? 'unknown/repo';
-      return {
-        ok: true,
-        status: 200,
-        json: async () => [
-          {
-            number: 1,
-            title: `PR in ${repo}`,
-            user: { login: 'ada' },
-            merged_at: '2026-08-01T00:00:00Z',
-            body: 'Closes #1',
-            html_url: `https://github.com/${repo}/pull/1`,
-          },
-        ],
-      };
-    };
+  it('parses SSH and bare-slug forms', () => {
+    expect(parseRepoSlug('git@github.com:owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('git@github.com:owner/repo')).toBe('owner/repo');
+    expect(parseRepoSlug('ssh://git@github.com/owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('owner/repo')).toBe('owner/repo');
+  });
 
-    const prs = await fetchMergedPullRequests({
-      repos: ['Org/A', 'org/b', 'org/a', 'https://github.com/ORG/B.git'],
-      fetchImpl,
-    });
-
-    expect(fetchedUrls).toHaveLength(2);
-    expect(fetchedUrls[0]).toContain('/repos/org/a/pulls');
-    expect(fetchedUrls[1]).toContain('/repos/org/b/pulls');
-    expect(prs.map((pr) => pr.repo)).toEqual(['org/a', 'org/b']);
-
-    const contributors = countIssuesByContributor(prs);
-    expect(contributors).toHaveLength(1);
-    expect(contributors[0]?.issuesClosed).toBe(2);
+  it('rejects non-GitHub hosts and malformed URLs', () => {
+    expect(parseRepoSlug('https://gitlab.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('https://notgithub.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('https://github.com.evil.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('git@gitlab.com:owner/repo.git')).toBeNull();
+    expect(parseRepoSlug('git@notgithub.com:owner/repo.git')).toBeNull();
+    expect(parseRepoSlug('https://github.com/owner/repo/issues/1')).toBeNull();
+    expect(parseRepoSlug('https://github.com/owner/.git')).toBeNull();
+    expect(parseRepoSlug('')).toBeNull();
   });
 });
