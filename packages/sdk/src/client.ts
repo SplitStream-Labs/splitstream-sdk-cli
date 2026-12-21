@@ -89,46 +89,8 @@ export interface SubmittedTransaction {
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
-const DEFAULT_SUBMIT_RETRY_ATTEMPTS = 3;
-const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = 500;
-const DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS = 8_000;
-/** Jittered delays stay within 50%-100% of the exponential step. */
-const RETRY_JITTER_FLOOR = 0.5;
-
-const RETRYABLE_TRANSPORT_CODES = new Set([
-  'EAI_AGAIN',
-  'ECONNABORTED',
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'EHOSTUNREACH',
-  'ENETDOWN',
-  'ENETRESET',
-  'ENETUNREACH',
-  'ENOTFOUND',
-  'EPIPE',
-  'ETIMEDOUT',
-  'UND_ERR_CLOSED',
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_HEADERS_TIMEOUT',
-  'UND_ERR_SOCKET',
-]);
-
-const NON_RETRYABLE_TRANSPORT_CODES = new Set([
-  'CERT_HAS_EXPIRED',
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'ERR_INVALID_ARG_TYPE',
-  'ERR_INVALID_URL',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-]);
-
-const RETRYABLE_TRANSPORT_NAMES = new Set(['FetchError', 'NetworkError', 'TimeoutError']);
-
-const RETRYABLE_TRANSPORT_PATTERN =
-  /fetch failed|network (?:error|failure|request failed|is down)|socket hang up|connection (?:reset|refused|closed|terminated|error|failed)|econnreset|econnrefused|etimedout|eai_again|enotfound|epipe|timeout|timed out|temporar(?:il)?y unavailable|service unavailable|bad gateway|gateway time-?out|too many requests/i;
-
-const NON_RETRYABLE_TRANSPORT_PATTERN =
-  /decode|deserializ|malform|invalid|validation|unauthori[sz]ed|forbidden|not found|certificate|signature/i;
+const MAX_TIMER_MS = 2_147_483_647;
+const SUBMIT_RETRY_ATTEMPTS = 3;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -205,11 +167,16 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
-function requirePositiveMs(value: number | undefined, fallback: number, name: string): number {
+function requirePollMs(value: unknown, name: string, fallback: number): number {
   if (value === undefined) return fallback;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > MAX_TIMER_MS
+  ) {
     throw new SplitStreamError(
-      `${name} must be a positive finite number of milliseconds, received ${String(value)}`,
+      `${name} must be a finite positive number of milliseconds no greater than ${MAX_TIMER_MS}, received ${String(value)}`,
     );
   }
   return value;
@@ -261,19 +228,18 @@ export class SplitStreamClient {
     this.networkPassphrase = requireNonEmpty(options.networkPassphrase, 'networkPassphrase');
     this.vaultContractId = requireContractId(options.vaultContractId, 'vaultContractId');
     this.tokenContractId = requireContractId(options.tokenContractId, 'tokenContractId');
-
     this.server = options.server ?? new rpc.Server(this.rpcUrl);
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
-    this.pollIntervalMs = requirePositiveMs(
+    this.pollIntervalMs = requirePollMs(
       options.pollIntervalMs,
-      DEFAULT_POLL_INTERVAL_MS,
       'pollIntervalMs',
+      DEFAULT_POLL_INTERVAL_MS,
     );
-    this.pollTimeoutMs = requirePositiveMs(
+    this.pollTimeoutMs = requirePollMs(
       options.pollTimeoutMs,
-      DEFAULT_POLL_TIMEOUT_MS,
       'pollTimeoutMs',
+      DEFAULT_POLL_TIMEOUT_MS,
     );
     if (this.pollTimeoutMs < this.pollIntervalMs) {
       throw new SplitStreamError(

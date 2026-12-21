@@ -48,7 +48,7 @@ function fakeServer(stub: ServerStub): rpc.Server {
 
 function client(
   stub: ServerStub,
-  extra: Partial<SplitStreamClientOptions> = {},
+  extra: Partial<Omit<SplitStreamClientOptions, 'server'>> = {},
 ): SplitStreamClient {
   return new SplitStreamClient({
     ...CONFIG,
@@ -266,58 +266,51 @@ describe('SplitStreamClient constructor', () => {
     ).not.toThrow();
   });
 
-  it('validates retry configuration', () => {
-    for (const invalidAttempts of [0, -1, 1.5, Number.NaN]) {
-      expect(
-        () =>
-          new SplitStreamClient({
-            ...CONFIG,
-            server: fakeServer({}),
-            submitRetryAttempts: invalidAttempts,
-          }),
-      ).toThrow(/submitRetryAttempts must be a positive integer/);
+  it('rejects non-positive, non-finite and out-of-range pollIntervalMs', () => {
+    const invalid = [
+      0,
+      -1,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      2_147_483_648,
+      '100' as unknown as number,
+      null as unknown as number,
+    ];
+    for (const value of invalid) {
+      expect(() => client({}, { pollIntervalMs: value })).toThrow(SplitStreamError);
+      expect(() => client({}, { pollIntervalMs: value })).toThrow(/pollIntervalMs/);
+      expect(() => client({}, { pollIntervalMs: value })).toThrow(/finite positive/);
     }
+  });
 
-    for (const invalidMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(
-        () =>
-          new SplitStreamClient({
-            ...CONFIG,
-            server: fakeServer({}),
-            submitRetryBaseDelayMs: invalidMs,
-          }),
-      ).toThrow(/submitRetryBaseDelayMs must be a positive finite number/);
-      expect(
-        () =>
-          new SplitStreamClient({
-            ...CONFIG,
-            server: fakeServer({}),
-            submitRetryMaxDelayMs: invalidMs,
-          }),
-      ).toThrow(/submitRetryMaxDelayMs must be a positive finite number/);
+  it('rejects non-positive, non-finite and out-of-range pollTimeoutMs', () => {
+    const invalid = [
+      0,
+      -1,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      2_147_483_648,
+      '60000' as unknown as number,
+      null as unknown as number,
+    ];
+    for (const value of invalid) {
+      expect(() => client({}, { pollTimeoutMs: value })).toThrow(SplitStreamError);
+      expect(() => client({}, { pollTimeoutMs: value })).toThrow(/pollTimeoutMs/);
+      expect(() => client({}, { pollTimeoutMs: value })).toThrow(/finite positive/);
     }
+  });
 
-    expect(
-      () =>
-        new SplitStreamClient({
-          ...CONFIG,
-          server: fakeServer({}),
-          submitRetryBaseDelayMs: 500,
-          submitRetryMaxDelayMs: 100,
-        }),
-    ).toThrow(/submitRetryMaxDelayMs.*submitRetryBaseDelayMs/);
-
-    // Boundary: a single attempt and base === max are accepted.
-    expect(
-      () =>
-        new SplitStreamClient({
-          ...CONFIG,
-          server: fakeServer({}),
-          submitRetryAttempts: 1,
-          submitRetryBaseDelayMs: 100,
-          submitRetryMaxDelayMs: 100,
-        }),
+  it('accepts finite positive poll timings and defaults them when omitted', () => {
+    expect(() => client({}, { pollIntervalMs: 250, pollTimeoutMs: 1_000 })).not.toThrow();
+    expect(() => client({}, { pollIntervalMs: 0.5 })).not.toThrow();
+    expect(() =>
+      client({}, { pollIntervalMs: 2_147_483_647, pollTimeoutMs: 2_147_483_647 }),
     ).not.toThrow();
+    expect(() => new SplitStreamClient({ ...CONFIG, server: fakeServer({}) })).not.toThrow();
   });
 });
 
