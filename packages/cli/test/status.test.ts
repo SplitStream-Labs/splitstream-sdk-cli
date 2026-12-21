@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
+import { SplitStreamClient, type CycleId, type CycleInfo } from '@splitstream/sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -85,6 +85,13 @@ describe('resolveCycleIds', () => {
     expect(() => resolveCycleIds({ cycle: '-1' })).toThrow(/non-negative/);
     expect(() => resolveCycleIds({ cycles: '0' })).toThrow(/between 1 and 200/);
     expect(() => resolveCycleIds({ cycles: '1000' })).toThrow(/between 1 and 200/);
+  });
+
+  it('preserves a cycle id above Number.MAX_SAFE_INTEGER', () => {
+    expect(resolveCycleIds({ cycle: '18446744073709551615' })).toEqual([
+      18_446_744_073_709_551_615n,
+    ]);
+    expect(() => resolveCycleIds({ cycle: '18446744073709551616' })).toThrow(/u64/);
   });
 });
 
@@ -257,5 +264,28 @@ describe('serializeStatus', () => {
     const vesting = contributor.vesting as Record<string, unknown>;
     expect(vesting.total).toBe('10000000');
     expect(vesting.claimed).toBe('1000000');
+  });
+
+  it('serializes a bigint cycle id as a decimal string', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    const client = fakeClient({
+      getCycleInfo: async (cycleId: CycleId) =>
+        cycleId === large ? { ...INFO_3, cycleId } : null,
+      hasClaimed: async () => false,
+    });
+
+    const result = await collectStatus(
+      client,
+      { cycle: large.toString(), contributor: ADDRESS_A },
+      META,
+    );
+    expect(result.cycles[0]?.cycleId).toBe(large);
+
+    const parsed = JSON.parse(serializeStatus(result)) as {
+      cycles: Array<{ cycleId: unknown }>;
+      contributor: { pendingCycles: unknown[] };
+    };
+    expect(parsed.cycles[0]?.cycleId).toBe(large.toString());
+    expect(parsed.contributor.pendingCycles).toEqual([large.toString()]);
   });
 });
