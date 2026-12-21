@@ -78,9 +78,15 @@ export interface ClaimPlan {
   /** The root actually stored by the vault for this cycle. */
   readonly onChainRoot: string;
   readonly onChainRootMatches: boolean;
+  /** Sum of `entries[].amount` from the manifest, in base units. */
+  readonly manifestTotal: bigint;
+  /** `CycleInfo.totalAmount` read from the vault, in base units. */
+  readonly onChainTotal: bigint;
+  readonly onChainTotalMatches: boolean;
   readonly cycleInfo: CycleInfo;
   readonly manifestSource: string;
-  readonly walletKind: WalletKind;
+  /** Signing method actually used, set once the wallet is selected. */
+  walletKind?: WalletKind;
 }
 
 /** Machine-readable outcome printed by `claim --json`. Amounts are base-unit strings. */
@@ -323,6 +329,7 @@ async function executeClaim(
     );
   }
 
+  const manifestTotal = loaded.manifest.entries.reduce((sum, entry) => sum + entry.amount, 0n);
   const plan: ClaimPlan = {
     chain,
     contributor: proof.contributor,
@@ -336,9 +343,11 @@ async function executeClaim(
     rootMatches: proof.rootMatches,
     onChainRoot: cycleInfo.root,
     onChainRootMatches: cycleInfo.root === proof.manifestRoot,
+    manifestTotal,
+    onChainTotal: cycleInfo.totalAmount,
+    onChainTotalMatches: manifestTotal === cycleInfo.totalAmount,
     cycleInfo,
     manifestSource: loaded.source,
-    walletKind: requestedWallet ?? 'local',
   };
 
   state.plan = {
@@ -373,6 +382,9 @@ async function executeClaim(
         ['root check', plan.rootMatches ? 'matches' : 'MISMATCH'],
         ['on-chain root', plan.onChainRoot],
         ['on-chain check', plan.onChainRootMatches ? 'matches' : 'MISMATCH'],
+        ['manifest total', `${formatTokenAmount(plan.manifestTotal, plan.tokenDecimals)} tokens`],
+        ['on-chain total', `${formatTokenAmount(plan.onChainTotal, plan.tokenDecimals)} tokens`],
+        ['total check', plan.onChainTotalMatches ? 'matches' : 'MISMATCH'],
         ['claims open', claimsOpenText(plan.cycleInfo)],
       ],
     )}\n`,
@@ -406,6 +418,29 @@ async function executeClaim(
     log(warn('on-chain root mismatch ignored because --force was passed.\n'));
   }
 
+  // A matching root is not enough if the manifest records a different total
+  // allocation than the vault: the amounts below would not add up to the
+  // cycle record and the claim amount may be wrong.
+  if (!plan.onChainTotalMatches) {
+    const dustNote =
+      loaded.manifest.dustRemainder > 0n
+        ? ` (manifest dust remainder: ${formatTokenAmount(loaded.manifest.dustRemainder, plan.tokenDecimals)} tokens, ` +
+          `pool funded: ${formatTokenAmount(loaded.manifest.poolAmount, plan.tokenDecimals)} tokens)`
+        : '';
+    const detail =
+      `the manifest allocates ${formatTokenAmount(plan.manifestTotal, plan.tokenDecimals)} tokens across ` +
+      `${loaded.manifest.entries.length} entries${dustNote}, but the vault's cycle record says ` +
+      `totalAmount is ${formatTokenAmount(plan.onChainTotal, plan.tokenDecimals)} tokens ` +
+      `(${plan.onChainTotal} base units).`;
+    if (flags.force !== true) {
+      throw new Error(
+        `${detail} The manifest and the vault disagree on the cycle total; refusing to claim. ` +
+          'Re-fetch the current manifest, or pass --force only if you are certain.',
+      );
+    }
+    process.stdout.write(warn(`${detail} Total mismatch ignored because --force was passed.\n`));
+  }
+
   // A posted root sits in a 24-hour challenge window before claims open. The
   // contract is the authority, but refusing here avoids a guaranteed failure.
   if (!isClaimWindowOpen(plan.cycleInfo) && flags.force !== true) {
@@ -432,13 +467,14 @@ async function executeClaim(
     );
   }
 
+  const walletKind =
+    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
+  plan.walletKind = walletKind;
+  log(note(`Signing method: ${walletKind}\n`));
   if (flags.dryRun === true) {
     log(note('\nDry run complete; no wallet or transaction was touched.\n'));
     return;
   }
-
-  const walletKind =
-    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
 
   const proceed =
     flags.yes === true ||

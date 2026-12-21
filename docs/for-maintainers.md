@@ -86,9 +86,10 @@ and `--stdout` prints instead of writing. `--concurrency <n>` (1–20, default `
 bounds the parallel contract reads.
 
 The report contains the cycle summary (pool funded, contributors, issues closed,
-allocated, claimed so far, dust remainder), a per-contributor table sorted by
-issues closed, the dust note when the pool does not divide evenly, and a
-`splitstream status` snippet that reproduces every number.
+allocated, claimed so far, dust remainder, manifest generated time and source),
+a per-contributor table sorted by issues closed, the dust note when the pool
+does not divide evenly, and a `splitstream status` snippet that reproduces every
+number. The root check states when the on-chain root was challenged and replaced.
 
 ## Inspect the vault
 

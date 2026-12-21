@@ -123,6 +123,9 @@ transactions.
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
+| `-y, --yes` | off | Skip the confirmation prompt |
+| `--force` | off | Proceed despite a root or total mismatch, or an open challenge window |
+| `-y, --yes` | off | Skip both confirmations and withdraw after claiming |
 | `--dry-run` | off | Run preflight checks and print the plan without building, signing or submitting transactions |
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
@@ -169,6 +172,10 @@ Generates the per-cycle markdown transparency report.
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.
 
+The cycle summary includes when and from where the manifest was loaded, the
+root check against the vault (stating when the on-chain root was challenged and
+replaced), and the claim counts and root status reported from the structured
+run result.
 ## `splitstream verify`
 
 Validates a manifest offline, including its arithmetic and a locally
