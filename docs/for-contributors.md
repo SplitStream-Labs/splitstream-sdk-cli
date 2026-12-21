@@ -44,6 +44,8 @@ Claiming is **two separately signed transactions**, always:
 
 The command submits the first, then offers the second explicitly. They are never
 merged into one transaction. Pass `--no-withdraw` to stop after `credit_claim`.
+`-y, --yes` skips both confirmations and proceeds with the withdrawal; combine
+it with `--no-withdraw` to leave the balance credited in the vault.
 
 ### What the command checks before it signs
 

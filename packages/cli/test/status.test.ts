@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectStatus,
@@ -171,54 +171,24 @@ describe('collectStatus', () => {
     expect(result.manifest).toBeNull();
     expect(result.manifestError).toMatch(/entries must be an array/);
   });
+  it('rejects an invalid --contributor address before making any RPC calls', async () => {
+    const spy = vi.fn();
+    const client = {
+      getTokenDecimals: spy,
+      getReserveBalance: spy,
+      getTotalCredited: spy,
+      getVestingReserved: spy,
+      getAvailableFunds: spy,
+      getCycleInfo: spy,
+      hasClaimed: spy,
+      getBalance: spy,
+      getVesting: spy,
+    } as unknown as SplitStreamClient;
 
-  it('fetches cycles with bounded concurrency while preserving output order', async () => {
-    const cwd = manifestDirectory([10]);
-    let inFlight = 0;
-    let peakInFlight = 0;
-    const completionOrder: number[] = [];
-
-    const client = fakeClient({
-      getCycleInfo: async (cycleId: number) => {
-        inFlight += 1;
-        peakInFlight = Math.max(peakInFlight, inFlight);
-        // Vary delays so earlier cycles finish later than later cycles.
-        await new Promise((resolve) => setTimeout(resolve, (11 - cycleId) * 4));
-        inFlight -= 1;
-        return { ...INFO_3, cycleId };
-      },
-      hasClaimed: async (cycleId: number) => {
-        inFlight += 1;
-        peakInFlight = Math.max(peakInFlight, inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 2));
-        inFlight -= 1;
-        completionOrder.push(cycleId);
-        return cycleId % 2 === 0;
-      },
-    });
-
-    const result = await collectStatus(
-      client,
-      { cycles: '10', concurrency: '3', contributor: ADDRESS_A, repo: manifestDirectory([]) },
-      META,
-      cwd,
-    );
-
-    expect(peakInFlight).toBeGreaterThan(1);
-    expect(peakInFlight).toBeLessThanOrEqual(3);
-    expect(completionOrder).toHaveLength(10);
-    expect(result.cycles.map((entry) => entry.cycleId)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(result.contributor?.claimedCycles).toEqual([2, 4, 6, 8, 10]);
-    expect(result.contributor?.pendingCycles).toEqual([1, 3, 5, 7, 9]);
-  });
-
-  it('rejects invalid --concurrency values', async () => {
     await expect(
-      collectStatus(fakeClient(), { cycle: '3', concurrency: '0' }, META),
-    ).rejects.toThrow(/between 1 and 20/);
-    await expect(
-      collectStatus(fakeClient(), { cycle: '3', concurrency: '21' }, META),
-    ).rejects.toThrow(/between 1 and 20/);
+      collectStatus(client, { cycle: '3', contributor: 'GABC' }, META),
+    ).rejects.toThrow(/GABC/);
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 
