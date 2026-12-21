@@ -5,6 +5,7 @@ import {
   isClaimWindowOpen,
   isValidStellarAddress,
   truncateAddress,
+  type CycleId,
   type CycleInfo,
   type Manifest,
   type VestingInfo,
@@ -12,6 +13,7 @@ import {
 import type { Command } from 'commander';
 
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
+import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
@@ -39,7 +41,7 @@ export interface StatusFlags {
 }
 
 export interface CycleStatus {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Posted cycle record, or null when no root has been posted. */
   readonly info: CycleInfo | null;
   /** Whether the queried contributor has claimed, or null without one. */
@@ -51,16 +53,16 @@ export interface ContributorStatus {
   /** Amount sitting in the vault, claimed but not yet withdrawn. */
   readonly balance: bigint;
   readonly vesting: VestingInfo | null;
-  readonly claimedCycles: readonly number[];
+  readonly claimedCycles: readonly CycleId[];
   /** Posted, unclaimed cycles whose challenge window has elapsed. */
-  readonly pendingCycles: readonly number[];
+  readonly pendingCycles: readonly CycleId[];
   /** Posted cycles still inside the 24h challenge window. */
-  readonly challengeCycles: readonly number[];
+  readonly challengeCycles: readonly CycleId[];
 }
 
 export interface ManifestSummary {
   readonly source: string;
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly poolAmount: bigint;
   readonly totalIssuesClosed: number;
   readonly contributorCount: number;
@@ -94,13 +96,9 @@ export interface StatusResult {
  * anchor comes from the local `manifests/` directory when there is one, and
  * falls back to counting up from cycle 1. `--cycle` pins it exactly.
  */
-export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): number[] {
+export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): CycleId[] {
   if (flags.cycle !== undefined) {
-    const parsed = Number.parseInt(flags.cycle, 10);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`--cycle must be a non-negative integer, received "${flags.cycle}"`);
-    }
-    return [parsed];
+    return [parseCycleIdArg(flags.cycle)];
   }
 
   const count = flags.cycles === undefined ? 5 : Number.parseInt(flags.cycles, 10);
@@ -109,12 +107,13 @@ export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd())
   }
 
   const known = discoverManifestCycleIds(cwd);
-  const anchor = known.length > 0 ? (known[known.length - 1] as number) : count;
+  const anchor = known.length > 0 ? (known[known.length - 1] as CycleId) : count;
+  const anchorBig = BigInt(anchor);
 
-  const ids: number[] = [];
+  const ids: CycleId[] = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
-    const id = anchor - offset;
-    if (id >= 0) ids.push(id);
+    const id = anchorBig - BigInt(offset);
+    if (id >= 0n) ids.push(cycleIdFromBigInt(id));
   }
   return ids;
 }
@@ -357,7 +356,7 @@ export function serializeStatus(result: StatusResult): string {
       totalCredited: result.totalCredited.toString(),
       vestingReserved: result.vestingReserved.toString(),
       cycles: result.cycles.map((cycle) => ({
-        cycleId: cycle.cycleId,
+        cycleId: cycleIdToJson(cycle.cycleId),
         hasClaimed: cycle.hasClaimed,
         info: cycle.info
           ? {
@@ -373,7 +372,7 @@ export function serializeStatus(result: StatusResult): string {
       manifest: result.manifest
         ? {
             source: result.manifest.source,
-            cycleId: result.manifest.cycleId,
+            cycleId: cycleIdToJson(result.manifest.cycleId),
             poolAmount: result.manifest.poolAmount.toString(),
             totalIssuesClosed: result.manifest.totalIssuesClosed,
             contributorCount: result.manifest.contributorCount,
@@ -383,6 +382,9 @@ export function serializeStatus(result: StatusResult): string {
       contributor: result.contributor
         ? {
             ...result.contributor,
+            claimedCycles: result.contributor.claimedCycles.map(cycleIdToJson),
+            pendingCycles: result.contributor.pendingCycles.map(cycleIdToJson),
+            challengeCycles: result.contributor.challengeCycles.map(cycleIdToJson),
             balance: result.contributor.balance.toString(),
             vesting: result.contributor.vesting
               ? {

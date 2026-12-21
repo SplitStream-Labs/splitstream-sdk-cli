@@ -62,8 +62,10 @@ funded account.
 `claimsStarted`, `replaced` and the derived `claimsOpenAt` (`postedAt +
 86_400s`). A posted root is not claimable until that 24-hour challenge window
 elapses; `isClaimWindowOpen(info)` answers that question, and the contract
-remains the authority (`ClaimsNotYetOpen`). Cycle ids are `u64` and are encoded
-as `u64` by the client.
+remains the authority (`ClaimsNotYetOpen`). Cycle ids are `u64` and the client
+accepts `number | bigint`, encoding them as `u64`. Pass a `bigint` for an id
+above `Number.MAX_SAFE_INTEGER`; an unsafe `number` is rejected rather than
+rounded.
 
 Addresses are validated as `G...` accounts before a call is made. No read
 method enumerates contributors: the contract does not expose a contributor list.
@@ -224,6 +226,9 @@ The XDR helpers keep the rest of the package out of the XDR classes:
 `scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToHexOrNull`,
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` rejects a sibling hash
 that is not a full 32 bytes locally, rather than letting the contract reject it.
+`scValToHexOrNull` accepts only bytes and hex strings: a numeric `ScVal`
+(`u32`, `u64`, `i128`) throws instead of being padded into a misleading
+32-character hex string.
 
 [splitstream-core]: https://splitstream.gitbook.io/splitstream-core/
 [splitstream-actions]: https://splitstream.gitbook.io/splitstream-actions/

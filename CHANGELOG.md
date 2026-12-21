@@ -6,18 +6,34 @@ both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`scValToHexOrNull` no longer turns numeric values into hex.** A `u32`,
+  `u64` or `i128` used to be padded to 16 bytes, so a numeric root-like value
+  silently became a plausible 32-character hex string. The helper now accepts
+  only bytes and hex strings and throws on every other `ScVal`.
+
 ### Changed
 
+- **Cycle ids accept `number | bigint`.** `getCycleInfo`, `getCycleRoot`,
+  `hasClaimed` and `buildClaimTx` take a `CycleId`, so a `u64` above
+  `Number.MAX_SAFE_INTEGER` is passed through without precision loss. Unsafe
+  numbers and values outside the `u64` range are rejected before any RPC call,
+  and `parseManifest` returns a `bigint` for large ids.
 - **`percentOf` validates `digits`.** It now throws a clear `Error` when
   `digits` is not an integer between 0 and 38, instead of a raw `RangeError`
   from `BigInt` or a misleading "token decimals" message.
 
 ### Added
 
+- `CycleId`, `U64_MAX` and `normalizeCycleId` are exported from the SDK. The
+  CLI parses `--cycle` as a full `u64` and prints a large id as a decimal
+  string in JSON output.
 - Edge-case tests for `percentOf`, the byte helpers (`bytesToBase64`,
   `i128ToBytes`/`bytesToI128`, `hexToBytes`), and a snapshot of the
   `VAULT_METHODS`/`TOKEN_METHODS` entrypoint names checked against every
   client method.
+- Regression tests for bigint cycle ids and for rejecting numeric root values.
 - Dependabot configuration for the npm workspace and GitHub Actions.
 
 ## [0.2.0] - 2026-11-28

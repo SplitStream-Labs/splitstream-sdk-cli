@@ -1,7 +1,8 @@
-import { SplitStreamClient } from '@splitstream/sdk';
+import { SplitStreamClient, type CycleId } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
+import { parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
 import {
@@ -52,15 +53,11 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
-function parseCycleId(value: string | undefined): number {
+function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required to generate a report');
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseCycleIdArg(value);
 }
 
 /** Test seam: an already-constructed client, so no Soroban RPC is dialled. */

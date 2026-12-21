@@ -1,9 +1,16 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { ManifestParseError, parseManifest, type Manifest } from '@splitstream/sdk';
+import {
+  ManifestParseError,
+  U64_MAX,
+  parseManifest,
+  type CycleId,
+  type Manifest,
+} from '@splitstream/sdk';
 
 import { MANIFEST_DIRECTORY } from './config.js';
+import { cycleIdFromBigInt, compareCycleIds } from './cycleId.js';
 
 /** Raised when a cycle manifest cannot be located. */
 export class ManifestNotFoundError extends Error {
@@ -20,7 +27,7 @@ export type FetchTextLike = (
 
 export interface LoadManifestOptions {
   /** Required unless an explicit manifest file path is supplied. */
-  cycleId?: number;
+  cycleId?: CycleId;
   /** Explicit path to a manifest JSON file. */
   manifestPath?: string;
   /** `owner/name` for a remote repository, or a local directory of a checkout. */
@@ -43,23 +50,24 @@ export interface LoadedManifest {
  * ascending. Lets `status` anchor on the most recent posted cycle without
  * needing a contract call to discover it.
  */
-export function discoverManifestCycleIds(cwd: string = process.cwd()): number[] {
+export function discoverManifestCycleIds(cwd: string = process.cwd()): CycleId[] {
   const directory = join(cwd, MANIFEST_DIRECTORY);
   if (!isDirectory(directory)) return [];
   try {
     return readdirSync(directory)
       .map((name) => /^cycle-(\d+)\.json$/.exec(name)?.[1] ?? /^(\d+)\.json$/.exec(name)?.[1])
       .filter((value): value is string => value !== undefined)
-      .map((value) => Number.parseInt(value, 10))
-      .filter((value) => Number.isInteger(value))
-      .sort((a, b) => a - b);
+      .map((value) => BigInt(value))
+      .filter((value) => value <= U64_MAX)
+      .sort(compareCycleIds)
+      .map(cycleIdFromBigInt);
   } catch {
     return [];
   }
 }
 
 /** Local filenames checked when no `--manifest` or `--repo` is given. */
-export function candidateLocalPaths(cycleId: number, cwd: string = process.cwd()): string[] {
+export function candidateLocalPaths(cycleId: CycleId, cwd: string = process.cwd()): string[] {
   return [
     join(cwd, MANIFEST_DIRECTORY, `cycle-${cycleId}.json`),
     join(cwd, MANIFEST_DIRECTORY, `${cycleId}.json`),
@@ -112,7 +120,7 @@ function looksLikeLocalRepo(repo: string): boolean {
   return isDirectory(repo) || existsSync(repo);
 }
 
-function localRepoManifest(repo: string, cycleId: number): LoadedManifest | null {
+function localRepoManifest(repo: string, cycleId: CycleId): LoadedManifest | null {
   for (const candidate of candidateLocalPaths(cycleId, repo)) {
     if (existsSync(candidate)) return readAndParse(candidate);
   }

@@ -43,6 +43,10 @@ network passphrase and contract IDs must also be configured.
 
 A command that fails prints one line and exits non-zero.
 
+Cycle ids are `u64` on-chain. Every `--cycle` flag accepts the full `u64`
+range without precision loss, and JSON output prints an id above
+`Number.MAX_SAFE_INTEGER` as a decimal string.
+
 ## `splitstream simulate`
 
 Dry run over merged pull requests. Counts the distinct issues each contributor
@@ -171,6 +175,8 @@ claim prints the same document with `"ok": false` and still exits non-zero.
 ```
 
 - `amount` is a base-unit integer string, never a float.
+- `cycleId` is a number for ids up to `Number.MAX_SAFE_INTEGER` and a decimal
+  string above it, so a large `u64` id is never rounded.
 - `status` is `success`, `refused` (a safety check stopped the claim before
   signing), `already_claimed`, or `error`.
 - On failure `error` is `{ "code", "message" }`. Refusal codes are
