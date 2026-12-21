@@ -90,6 +90,11 @@ describe('discoverManifestCycleIds', () => {
   it('returns nothing when there is no manifests directory', () => {
     expect(discoverManifestCycleIds(mkdtempSync(join(tmpdir(), 'splitstream-empty-')))).toEqual([]);
   });
+
+  it('keeps a large cycle id exact', () => {
+    const large = 18_446_744_073_709_551_615n;
+    expect(discoverManifestCycleIds(manifestDirectory([3, large]))).toEqual([3, large]);
+  });
 });
 
 describe('candidateLocalPaths', () => {
@@ -99,6 +104,12 @@ describe('candidateLocalPaths', () => {
       join('/repo', 'manifests', '3.json'),
       join('/repo', 'cycle-3.json'),
     ]);
+  });
+
+  it('builds exact paths for a bigint cycle id', () => {
+    expect(candidateLocalPaths(18_446_744_073_709_551_615n, '/repo')[0]).toBe(
+      join('/repo', 'manifests', 'cycle-18446744073709551615.json'),
+    );
   });
 });
 

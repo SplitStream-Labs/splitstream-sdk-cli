@@ -11,12 +11,15 @@ import {
   nativeToScVal,
   rpc,
   xdr,
+  type FeeBumpTransaction,
+  type Transaction,
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   SplitStreamClient,
   SplitStreamError,
+  U64_MAX,
   buildClaimProof,
   bytesToHex,
   merkleLeaf,
@@ -65,6 +68,16 @@ function client(
     ...extra,
     server: fakeServer(stub),
   });
+}
+
+/** Arguments of the single contract invocation in a transaction. */
+function invocationArgs(tx: Transaction): readonly xdr.ScVal[] {
+  const operation = tx.operations[0];
+  if (operation?.type !== 'invokeHostFunction') throw new Error('expected an invokeHostFunction operation');
+  if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('expected a hostFunctionTypeInvokeContract invocation');
+  }
+  return operation.func.invokeContract.args ?? [];
 }
 
 function simulationSuccess(retval: xdr.ScVal): rpc.Api.SimulateTransactionResponse {
@@ -134,6 +147,46 @@ function simulationError(error: string): rpc.Api.SimulateTransactionResponse {
 }
 
 describe('SplitStreamClient constructor', () => {
+  it('passes supported RPC server options to the constructed server', () => {
+    const serverOptions = {
+      headers: { Authorization: 'Bearer test-token', 'X-Request-Id': 'splitstream-test' },
+      timeout: 12_500,
+      allowHttp: true,
+    } satisfies rpc.Server.Options;
+
+    const subject = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'http://localhost:8000/soroban/rpc',
+      serverOptions,
+    });
+
+    expect(subject.server).toBeInstanceOf(rpc.Server);
+    expect(subject.server.serverURL.protocol).toBe('http:');
+    expect(subject.server.httpClient.defaults.headers).toMatchObject(serverOptions.headers);
+    expect(subject.server.httpClient.defaults.timeout).toBe(serverOptions.timeout);
+  });
+
+  it('constructs the default RPC server with only the URL when serverOptions is omitted', () => {
+    const subject = new SplitStreamClient(CONFIG);
+
+    expect(subject.server).toBeInstanceOf(rpc.Server);
+    expect(subject.server.serverURL.href).toBe(`${CONFIG.rpcUrl}/`);
+    expect(subject.server.httpClient.defaults.timeout).toBeUndefined();
+    expect(subject.server.httpClient.defaults.headers).not.toHaveProperty('Authorization');
+  });
+
+  it('keeps an injected server and does not construct another RPC server', () => {
+    const injectedServer = fakeServer({});
+    const subject = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'http://localhost:8000/soroban/rpc',
+      server: injectedServer,
+      serverOptions: { allowHttp: false },
+    });
+
+    expect(subject.server).toBe(injectedServer);
+  });
+
   it('accepts valid http and https rpcUrl values and trims surrounding whitespace', () => {
     const httpClient = new SplitStreamClient({
       ...CONFIG,
@@ -368,6 +421,46 @@ describe('read methods', () => {
     await expect(subject.hasClaimed(3, CONTRIBUTOR)).resolves.toBe(true);
   });
 
+  it('keeps a cycle id above Number.MAX_SAFE_INTEGER exact when reading', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    let captured: Transaction | FeeBumpTransaction | undefined;
+    const subject = client({
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(cycleInfoScVal());
+      },
+    });
+
+    const info = await subject.getCycleInfo(large);
+    expect(info?.cycleId).toBe(large);
+    expect(invocationArgs(captured as Transaction)[0]).toMatchObject({ type: 'scvU64', u64: large });
+
+    await expect(subject.getCycleRoot(large)).resolves.toBe('07'.repeat(32));
+
+    const claimed = client({
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(nativeToScVal(true, { type: 'bool' }));
+      },
+    });
+    await expect(claimed.hasClaimed(large, CONTRIBUTOR)).resolves.toBe(true);
+    expect(invocationArgs(captured as Transaction)[0]).toMatchObject({ type: 'scvU64', u64: large });
+  });
+
+  it('rejects unsafe or out-of-range cycle ids before hitting the network', async () => {
+    const simulate = vi.fn();
+    const subject = client({ simulateTransaction: simulate });
+    const unsafe = Number.MAX_SAFE_INTEGER + 2;
+
+    await expect(subject.getCycleInfo(unsafe)).rejects.toThrow(/safe integer/);
+    await expect(subject.getCycleRoot(unsafe)).rejects.toThrow(/safe integer/);
+    await expect(subject.hasClaimed(unsafe, CONTRIBUTOR)).rejects.toThrow(/safe integer/);
+    await expect(subject.buildClaimTx(CONTRIBUTOR, unsafe, 1n, [])).rejects.toThrow(/safe integer/);
+    await expect(subject.getCycleInfo(U64_MAX + 1n)).rejects.toThrow(/unsigned 64-bit integer/);
+    await expect(subject.getCycleInfo(-1)).rejects.toThrow(SplitStreamError);
+    expect(simulate).not.toHaveBeenCalled();
+  });
+
   it('returns null when no vesting schedule exists', async () => {
     const subject = client({
       simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
@@ -485,6 +578,22 @@ describe('buildClaimTx', () => {
       simulationSuccess(nativeToScVal(1n, { type: 'i128' })),
     );
     expect(decoded).toBeDefined();
+  });
+
+  it('encodes a bigint cycle id above Number.MAX_SAFE_INTEGER exactly', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    let captured: Transaction | FeeBumpTransaction | undefined;
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '42'),
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(xdr.ScVal.scvVoid());
+      },
+    });
+
+    await subject.buildClaimTx(CONTRIBUTOR, large, 1_000n, ['00'.repeat(32)]);
+
+    expect(invocationArgs(captured as Transaction)[1]).toMatchObject({ type: 'scvU64', u64: large });
   });
 
   it('builds distinct withdraw and claim_vested transactions', async () => {

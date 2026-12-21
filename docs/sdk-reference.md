@@ -33,8 +33,30 @@ const client = new SplitStreamClient({
 | `vaultContractId` | yes | Deployed vault contract id (`C...`) |
 | `tokenContractId` | yes | Payout token contract id (`C...`) |
 | `server` | no | Inject an already-constructed `rpc.Server` (a test seam) |
+| `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+
+`serverOptions` has the installed Stellar SDK's `rpc.Server.Options` type. It
+accepts `headers` (`Record<string, string>`), `timeout` (whole milliseconds per
+request; `0` or unset means no limit), and `allowHttp` (default `false`). For a
+private RPC endpoint, configure authentication and a request timeout like this:
+
+```ts
+const client = new SplitStreamClient({
+  rpcUrl: 'https://private-rpc.example.com',
+  networkPassphrase: process.env.SPLITSTREAM_NETWORK_PASSPHRASE!,
+  vaultContractId: process.env.SPLITSTREAM_VAULT_CONTRACT_ID!,
+  tokenContractId: process.env.SPLITSTREAM_TOKEN_CONTRACT_ID!,
+  serverOptions: {
+    headers: { Authorization: `Bearer ${process.env.RPC_TOKEN}` },
+    timeout: 10_000,
+  },
+});
+```
+
+Set `allowHttp: true` only for HTTP endpoints such as a local development node.
+These options apply only when `server` is not supplied.
 
 The constructor validates all four required values up front and throws
 `SplitStreamError` when one is missing or malformed, so a misconfigured client
@@ -62,8 +84,10 @@ funded account.
 `claimsStarted`, `replaced` and the derived `claimsOpenAt` (`postedAt +
 86_400s`). A posted root is not claimable until that 24-hour challenge window
 elapses; `isClaimWindowOpen(info)` answers that question, and the contract
-remains the authority (`ClaimsNotYetOpen`). Cycle ids are `u64` and are encoded
-as `u64` by the client.
+remains the authority (`ClaimsNotYetOpen`). Cycle ids are `u64` and the client
+accepts `number | bigint`, encoding them as `u64`. Pass a `bigint` for an id
+above `Number.MAX_SAFE_INTEGER`; an unsafe `number` is rejected rather than
+rounded.
 
 Addresses are validated as `G...` accounts before a call is made. No read
 method enumerates contributors: the contract does not expose a contributor list.
