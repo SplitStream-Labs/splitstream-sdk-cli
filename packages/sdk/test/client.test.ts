@@ -307,8 +307,10 @@ describe('SplitStreamClient constructor', () => {
   it('accepts finite positive poll timings and defaults them when omitted', () => {
     expect(() => client({}, { pollIntervalMs: 250, pollTimeoutMs: 1_000 })).not.toThrow();
     expect(() => client({}, { pollIntervalMs: 0.5 })).not.toThrow();
-    expect(() => client({}, { pollIntervalMs: 2_147_483_647 })).not.toThrow();
-    expect(() => client({})).not.toThrow();
+    expect(() =>
+      client({}, { pollIntervalMs: 2_147_483_647, pollTimeoutMs: 2_147_483_647 }),
+    ).not.toThrow();
+    expect(() => new SplitStreamClient({ ...CONFIG, server: fakeServer({}) })).not.toThrow();
   });
 });
 

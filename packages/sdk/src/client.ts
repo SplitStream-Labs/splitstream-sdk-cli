@@ -113,11 +113,16 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
-function requirePositiveMs(value: number | undefined, fallback: number, name: string): number {
+function requirePollMs(value: unknown, name: string, fallback: number): number {
   if (value === undefined) return fallback;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > MAX_TIMER_MS
+  ) {
     throw new SplitStreamError(
-      `${name} must be a positive finite number of milliseconds, received ${String(value)}`,
+      `${name} must be a finite positive number of milliseconds no greater than ${MAX_TIMER_MS}, received ${String(value)}`,
     );
   }
   return value;
@@ -151,21 +156,18 @@ export class SplitStreamClient {
     this.networkPassphrase = requireNonEmpty(options.networkPassphrase, 'networkPassphrase');
     this.vaultContractId = requireContractId(options.vaultContractId, 'vaultContractId');
     this.tokenContractId = requireContractId(options.tokenContractId, 'tokenContractId');
-    this.pollIntervalMs = requirePollMs(options.pollIntervalMs, 'pollIntervalMs', DEFAULT_POLL_INTERVAL_MS);
-    this.pollTimeoutMs = requirePollMs(options.pollTimeoutMs, 'pollTimeoutMs', DEFAULT_POLL_TIMEOUT_MS);
-
     this.server = options.server ?? new rpc.Server(this.rpcUrl);
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
-    this.pollIntervalMs = requirePositiveMs(
+    this.pollIntervalMs = requirePollMs(
       options.pollIntervalMs,
-      DEFAULT_POLL_INTERVAL_MS,
       'pollIntervalMs',
+      DEFAULT_POLL_INTERVAL_MS,
     );
-    this.pollTimeoutMs = requirePositiveMs(
+    this.pollTimeoutMs = requirePollMs(
       options.pollTimeoutMs,
-      DEFAULT_POLL_TIMEOUT_MS,
       'pollTimeoutMs',
+      DEFAULT_POLL_TIMEOUT_MS,
     );
     if (this.pollTimeoutMs < this.pollIntervalMs) {
       throw new SplitStreamError(
