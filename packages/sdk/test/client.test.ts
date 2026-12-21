@@ -14,7 +14,15 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
+import {
+  SplitStreamClient,
+  SplitStreamError,
+  buildClaimProof,
+  bytesToHex,
+  merkleLeaf,
+  parseManifest,
+  type SplitStreamClientOptions,
+} from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -509,6 +517,40 @@ describe('buildClaimTx', () => {
     );
   });
 
+  it('builds a one-entry manifest claim end to end with an empty proof vector', async () => {
+    const amount = 1_000n;
+    const manifest = parseManifest({
+      cycleId: 3,
+      generatedAt: '2026-09-01T00:00:00.000Z',
+      poolAmount: amount.toString(),
+      totalIssuesClosed: 1,
+      dustRemainder: '0',
+      merkleRoot: bytesToHex(merkleLeaf(CONTRIBUTOR, amount)),
+      entries: [
+        { github: 'ada', stellar: CONTRIBUTOR, issuesClosed: 1, amount: amount.toString() },
+      ],
+    });
+    const claim = buildClaimProof(manifest, CONTRIBUTOR);
+    expect(claim.proof).toEqual([]);
+    expect(claim.rootMatches).toBe(true);
+
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '7'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, claim.amount, claim.proof);
+
+    const operation = tx.operations[0];
+    if (operation?.type !== 'invokeHostFunction') throw new Error('unexpected operation type');
+    if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('unexpected host function type');
+    }
+    expect(operation.func.invokeContract.functionName.toString()).toBe('credit_claim');
+    const proofArg = operation.func.invokeContract.args?.[3];
+    if (proofArg?.type !== 'scvVec') throw new Error('unexpected proof argument type');
+    expect(proofArg.vec ?? []).toHaveLength(0);
+  });
+
   it('reports an unfunded source account clearly', async () => {
     const subject = client({
       getAccount: async () => {
@@ -581,6 +623,98 @@ describe('submitSigned', () => {
     });
     await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(/rejected the transaction/);
   });
+
+  it('exhausts TRY_AGAIN_LATER retries with pollIntervalMs delays, then reports the last hash', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
+        async () =>
+          ({
+            status: 'TRY_AGAIN_LATER',
+            hash: HASH,
+            latestLedger: 1,
+          }) as rpc.Api.SendTransactionResponse,
+      );
+      const subject = client(
+        { sendTransaction },
+        { pollIntervalMs: 1_500, pollTimeoutMs: 10_000 },
+      );
+
+      const outcome = subject.submitSigned(ENVELOPE).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendTransaction).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(sendTransaction).toHaveBeenCalledTimes(3);
+
+      // No fourth attempt and no extra delay after the final rejection.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sendTransaction).toHaveBeenCalledTimes(3);
+      expect(await outcome).toMatchObject({
+        name: 'SplitStreamError',
+        message: expect.stringContaining('TRY_AGAIN_LATER after 3 attempts'),
+        details: `hash=${HASH}`,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wraps a thrown transport error from sendTransaction and does not retry it', async () => {
+    const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:8000');
+    });
+    const subject = client({ sendTransaction });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toMatchObject({
+      name: 'SplitStreamError',
+      message: 'submitting the signed transaction: connect ECONNREFUSED 127.0.0.1:8000',
+      details: 'connect ECONNREFUSED 127.0.0.1:8000',
+    });
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['DUPLICATE', 'PENDING'] as const)(
+    'accepts a %s send status without retrying and polls until final',
+    async (status) => {
+      vi.useFakeTimers();
+      try {
+        const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
+          async () =>
+            ({ status, hash: HASH, latestLedger: 1 }) as rpc.Api.SendTransactionResponse,
+        );
+        const getTransaction = vi
+          .fn<rpc.Server['getTransaction']>()
+          .mockResolvedValueOnce({ status: rpc.Api.GetTransactionStatus.NOT_FOUND } as never)
+          .mockResolvedValueOnce({ status: rpc.Api.GetTransactionStatus.SUCCESS } as never);
+        const subject = client(
+          { sendTransaction, getTransaction },
+          { pollIntervalMs: 1_000, pollTimeoutMs: 5_000 },
+        );
+
+        const result = subject.submitSigned(ENVELOPE);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        expect(getTransaction).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(result).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        expect(getTransaction).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('gives up instead of hanging when a transaction never lands', async () => {
     const subject = client({

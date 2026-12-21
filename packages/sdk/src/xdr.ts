@@ -51,8 +51,9 @@ export function bytesToScVal(value: Uint8Array): xdr.ScVal {
 
 /**
  * Encodes a Merkle proof as the `Vec<Bytes>` the contract's `credit_claim`
- * expects. Each element must be a full 32-byte sibling hash - a truncated
- * proof is rejected here rather than on-chain.
+ * expects. An empty proof is valid for a single-leaf cycle (the leaf is its own
+ * root). Each element must be a full 32-byte sibling hash - a truncated proof
+ * is rejected here rather than on-chain.
  */
 export function proofToScVal(proof: readonly string[]): xdr.ScVal {
   const elements = proof.map((element, index) => {

@@ -59,6 +59,14 @@ Parsing itself is defensive: amounts must be integer strings in base units
 (never JSON numbers, which could lose precision), Stellar addresses are
 checksum-verified, and duplicate contributor addresses are rejected.
 
+## Dependency auditing
+
+CI runs `npm run audit:check` on every pull request and weekly. High and
+critical advisories in the lockfile block the build; moderate and low ones are
+reported without failing it. Temporary exceptions must be recorded in
+`scripts/audit-allowlist.json` with a reason and an expiry date; expired
+exceptions are ignored. See [CONTRIBUTING.md](CONTRIBUTING.md#dependency-audit-policy).
+
 ## Reporting a vulnerability
 
 Do **not** open a public issue. Report privately to the maintainers via GitHub
