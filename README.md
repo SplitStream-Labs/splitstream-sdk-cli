@@ -76,6 +76,8 @@ Before signing, the CLI recomputes the Merkle root from the manifest's own rows.
 
 A posted root is **not immediately claimable**: `splitstream-core` gives maintainers a fixed 24-hour (`86_400s`) challenge window in which a bad root can be replaced once. `credit_claim` rejects early claims with `ClaimsNotYetOpen`; the CLI surfaces the window and refuses to burn a fee inside it unless `--force` is passed.
 
+Use `--dry-run` to print the claim plan, proof length, roots, and challenge-window state after the normal preflight checks, without building, signing, or submitting transactions. It still reads chain state; identify the claimant with `--contributor` or `SPLITSTREAM_DEV_SECRET_KEY` so no wallet is needed.
+
 ### Cycles and manifests
 
 A manifest is the contract between the action that publishes a cycle ([splitstream-actions]) and this tooling. It lives at `manifests/cycle-<id>.json` and is fetched from a local checkout, from GitHub at `--ref`, or read from `--manifest`. This is the **real, current shape** the action writes:
@@ -163,7 +165,7 @@ The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMer
 
 ## Command reference
 
-Every command supports `-v, --verbose`, which prints stack traces and raw RPC detail on failure. Commands that talk to the chain also accept `--rpc-url`, `--network-passphrase`, `--vault` and `--token` to override the environment.
+Every command supports `--config <path>`, which loads configuration from that JSON file instead of `SPLITSTREAM_CONFIG` or the default config paths, and `-v, --verbose`, which prints stack traces and raw RPC detail on failure. Commands that talk to the chain also accept `--rpc-url`, `--network-passphrase`, `--vault` and `--token` to override the environment.
 
 ### For maintainers
 
@@ -222,6 +224,7 @@ The two-step pull payment described above — `credit_claim` then `withdraw`.
 ```bash
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 ```
 
 | Flag | Meaning |
@@ -271,14 +274,16 @@ Copy `.env.example` to `.env` and fill it in — `.env` is loaded on startup and
 | `SPLITSTREAM_VAULT_CONTRACT_ID` | Vault contract (`C...`) |
 | `SPLITSTREAM_TOKEN_CONTRACT_ID` | Payout token contract (`C...`) |
 | `SPLITSTREAM_DEV_SECRET_KEY` | **Testnet-only, insecure** local signing seed |
-| `GITHUB_TOKEN` | Optional; raises `simulate`'s GitHub rate limit |
+| `GITHUB_TOKEN` | Raises GitHub rate limits; required for private-repository manifests, with Contents: read access |
 | `SPLITSTREAM_CONFIG` | Optional path to a JSON config file |
 
 Precedence is **flags → environment → config file**. Contract ids are validated as real Soroban ids (`C...`, including the StrKey checksum). `simulate` never touches the chain, so it needs none of the chain variables.
 
+Private manifests use the GitHub contents API with the configured token (`GITHUB_TOKEN`, or `githubToken` in the config file). Give the token access to the requested repository and **Contents: read** permission. Public manifests continue to work without a token. Authentication headers are not included in output, and authenticated requests do not follow redirects. HTTP 401/403/404 errors include a permissions hint.
+
 ### Config file
 
-A JSON object, read from `SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then `~/.config/splitstream/config.json`:
+A JSON object, read from `--config <path>` when given, otherwise from `SPLITSTREAM_CONFIG`, then `./splitstream.config.json`, then `~/.config/splitstream/config.json`:
 
 ```json
 {

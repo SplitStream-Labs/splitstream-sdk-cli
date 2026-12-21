@@ -2,6 +2,7 @@ import {
   Account,
   Asset,
   BASE_FEE,
+  Keypair,
   Networks,
   Operation,
   StrKey,
@@ -165,10 +166,11 @@ describe('hardware wallet path', () => {
 
   it('enforces single-use lifecycle after sign() closes the transport', async () => {
     const rawPublicKeyHex = Buffer.from(StrKey.decodeEd25519PublicKey(ADDRESS_A)).toString('hex');
-    const fakeSignatureHex = 'ab'.repeat(64);
+    const transaction = unsignedTransaction();
+    const signatureHex = Buffer.from(Keypair.fromSecret(SECRET_A).sign(transaction.hash())).toString('hex');
     const close = vi.fn(async () => undefined);
     const getPublicKey = vi.fn(async () => ({ publicKey: rawPublicKeyHex }));
-    const signTransaction = vi.fn(async () => ({ signature: fakeSignatureHex }));
+    const signTransaction = vi.fn(async () => ({ signature: signatureHex }));
 
     const app: LedgerApp = { getPublicKey, signTransaction };
     const transport: LedgerTransport = { close };
@@ -180,7 +182,7 @@ describe('hardware wallet path', () => {
 
     await expect(signer.getPublicKey()).resolves.toBe(ADDRESS_A);
 
-    const signedXdr = await signer.sign(unsignedTransaction());
+    const signedXdr = await signer.sign(transaction);
     const decoded = TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET);
     expect(decoded.signatures).toHaveLength(1);
     expect(signTransaction).toHaveBeenCalledOnce();
