@@ -14,7 +14,15 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
+import {
+  SplitStreamClient,
+  SplitStreamError,
+  buildClaimProof,
+  bytesToHex,
+  merkleLeaf,
+  parseManifest,
+  type SplitStreamClientOptions,
+} from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
