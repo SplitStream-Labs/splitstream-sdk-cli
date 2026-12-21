@@ -46,6 +46,8 @@ export interface SplitStreamErrorOptions {
   code?: number;
   /** Lower-level message or XDR blob that produced this error. */
   details?: string;
+  /** Original lower-level error, when this error wraps another error. */
+  cause?: unknown;
 }
 
 /**
@@ -57,11 +59,11 @@ export class SplitStreamError extends Error {
   readonly code: number | undefined;
   /** Human-readable name mapped from {@link code}. */
   readonly codeName: string | undefined;
-  /** Extra detail (RPC status, XDR blob) for `--verbose` output. */
+  /** Extra detail (RPC status, XDR blob, or decode message) for `--verbose` output. */
   readonly details: string | undefined;
 
   constructor(message: string, options: SplitStreamErrorOptions = {}) {
-    super(message);
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'SplitStreamError';
     this.code = options.code;
     this.codeName = options.code === undefined ? undefined : splitstreamErrorName(options.code);

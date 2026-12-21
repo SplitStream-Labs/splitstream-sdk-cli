@@ -104,8 +104,11 @@ client calls, so the wire surface is auditable from one place.
 ## Errors
 
 `SplitStreamError` carries `code` (the numeric contract error, when the failure
-came from the contract), `codeName` (its decoded name) and `details` (the raw
-RPC or XDR blob). `contractError`, `parseContractErrorCode`,
+came from the contract), `codeName` (its decoded name), `details` (the raw RPC,
+XDR or decode-error message) and `cause` when one is supplied.
+`getCycleInfo` and `getVesting` report malformed on-chain records as
+`SplitStreamError`, with the original `ManifestParseError` in `cause`.
+`contractError`, `parseContractErrorCode`,
 `splitstreamErrorName` and `toSplitStreamError` are exported for callers that
 need to classify a failure themselves.
 

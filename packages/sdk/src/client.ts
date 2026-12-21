@@ -10,7 +10,13 @@ import {
 } from '@stellar/stellar-sdk';
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
-import { parseCycleInfo, parseVesting, type CycleInfo, type VestingInfo } from './types.js';
+import {
+  ManifestParseError,
+  parseCycleInfo,
+  parseVesting,
+  type CycleInfo,
+  type VestingInfo,
+} from './types.js';
 import {
   addressToScVal,
   findContractErrorCode,
@@ -80,6 +86,19 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+function decodeOnChain<T>(context: string, decode: () => T): T {
+  try {
+    return decode();
+  } catch (error) {
+    if (!(error instanceof ManifestParseError)) throw error;
+
+    throw new SplitStreamError(`Failed to decode on-chain ${context}: ${error.message}`, {
+      details: error.message,
+      cause: error,
+    });
+  }
 }
 
 function requireNonEmpty(value: string | undefined, name: string): string {
@@ -242,7 +261,9 @@ export class SplitStreamClient {
       `cycle ${cycleId} info`,
     );
     if (isVoidScVal(retval)) return null;
-    return parseCycleInfo(scValToNativeValue(retval), cycleId);
+    return decodeOnChain(`get_cycle_info response for cycle ${cycleId}`, () =>
+      parseCycleInfo(scValToNativeValue(retval), cycleId),
+    );
   }
 
   /** Published Merkle root for `cycleId`, lowercase hex, or `null` if unposted. */
@@ -272,7 +293,9 @@ export class SplitStreamClient {
       `vesting schedule of ${contributor}`,
     );
     if (isVoidScVal(retval)) return null;
-    return parseVesting(scValToNativeValue(retval));
+    return decodeOnChain(`get_vesting response for ${contributor}`, () =>
+      parseVesting(scValToNativeValue(retval)),
+    );
   }
 
   /** Decimals of the payout token, read from the token contract. */
