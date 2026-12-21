@@ -1,5 +1,13 @@
-import { formatTokenAmount, truncateAddress, type CycleInfo, type Manifest } from '@splitstream/sdk';
-import { writeFileSync } from 'node:fs';
+import {
+  computeManifestRoot,
+  formatTokenAmount,
+  truncateAddress,
+  type CycleInfo,
+  type Manifest,
+} from '@splitstream/sdk';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { basename, dirname, join } from 'node:path';
 
 /**
  * Transparency report generation.
@@ -148,7 +156,14 @@ export function generateReport(input: ReportInput): string {
  * (or an unposted cycle) is called out in the report rather than silently
  * printed as if the numbers were final.
  */
-function describeRootStatus(input: ReportInput): { summary: string; warning: string | null } {
+export function describeRootStatus(
+  input: Pick<ReportInput, 'manifest' | 'cycleInfo' | 'cycleInfoError'>,
+): { summary: string; warning: string | null } {
+  // The manifest's published root is only a claim about its rows. Recompute it
+  // from the rows so a hand-edited entry cannot hide behind an unchanged root.
+  const tamper = describeRowsVersusRoot(input.manifest);
+  if (tamper !== null) return tamper;
+
   if (input.cycleInfoError !== undefined) {
     return {
       summary: 'not checked (the on-chain read failed)',
@@ -185,7 +200,46 @@ function describeRootStatus(input: ReportInput): { summary: string; warning: str
   };
 }
 
-/** Writes the report to disk. */
+/**
+ * Recomputes the Merkle root from `manifest.entries` and compares it with the
+ * root the manifest publishes. Returns `null` when they agree (or when the
+ * manifest has no rows to hash, which has no meaningful root).
+ */
+function describeRowsVersusRoot(manifest: Manifest): { summary: string; warning: string } | null {
+  if (manifest.entries.length === 0) return null;
+  const recomputed = computeManifestRoot(manifest);
+  if (recomputed === manifest.merkleRoot) return null;
+  return {
+    summary: 'MISMATCH - manifest rows do not hash to the manifest root',
+    warning:
+      `the rows in this manifest hash to \`${recomputed}\` but it publishes root ` +
+      `\`${manifest.merkleRoot}\`. The entries or amounts were changed after the root was computed, ` +
+      'so claims built from these rows would fail with InvalidProof. Do not rely on the table below; ' +
+      'fetch the original manifest.',
+  };
+}
+
+/**
+ * Writes the report to disk atomically.
+ *
+ * Missing parent directories are created. The content goes to a temporary file
+ * in the destination directory (so the final rename never crosses a filesystem)
+ * and is then renamed over the target, so an interrupted write can never leave
+ * a truncated report behind: readers see either the old file or the new one.
+ */
 export function writeReport(path: string, content: string): void {
-  writeFileSync(path, content, 'utf8');
+  const directory = dirname(path);
+  mkdirSync(directory, { recursive: true });
+
+  const temporaryPath = join(
+    directory,
+    `.${basename(path)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+  );
+  try {
+    writeFileSync(temporaryPath, content, { encoding: 'utf8', flag: 'wx' });
+    renameSync(temporaryPath, path);
+  } catch (error) {
+    rmSync(temporaryPath, { force: true });
+    throw error;
+  }
 }
