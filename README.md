@@ -76,6 +76,8 @@ Before signing, the CLI recomputes the Merkle root from the manifest's own rows.
 
 A posted root is **not immediately claimable**: `splitstream-core` gives maintainers a fixed 24-hour (`86_400s`) challenge window in which a bad root can be replaced once. `credit_claim` rejects early claims with `ClaimsNotYetOpen`; the CLI surfaces the window and refuses to burn a fee inside it unless `--force` is passed.
 
+Use `--dry-run` to print the claim plan, proof length, roots, and challenge-window state after the normal preflight checks, without building, signing, or submitting transactions. It still reads chain state; identify the claimant with `--contributor` or `SPLITSTREAM_DEV_SECRET_KEY` so no wallet is needed.
+
 ### Cycles and manifests
 
 A manifest is the contract between the action that publishes a cycle ([splitstream-actions]) and this tooling. It lives at `manifests/cycle-<id>.json` and is fetched from a local checkout, from GitHub at `--ref`, or read from `--manifest`. This is the **real, current shape** the action writes:
@@ -222,6 +224,7 @@ The two-step pull payment described above — `credit_claim` then `withdraw`.
 ```bash
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 ```
 
 | Flag | Meaning |
