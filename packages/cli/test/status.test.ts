@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectStatus,
+  cycleStatusText,
   resolveCycleIds,
   serializeStatus,
   type StatusFlags,
@@ -91,6 +92,29 @@ describe('resolveCycleIds', () => {
       18_446_744_073_709_551_615n,
     ]);
     expect(() => resolveCycleIds({ cycle: '18446744073709551616' })).toThrow(/u64/);
+  });
+});
+
+describe('cycleStatusText', () => {
+  it('marks a replaced root inside the challenge window and keeps its opens timestamp', () => {
+    const cycle = {
+      cycleId: 3,
+      info: { ...INFO_3, replaced: true, claimsOpenAt: 4_102_444_800n },
+      hasClaimed: null,
+    };
+    expect(cycleStatusText(cycle)).toBe(
+      'replaced; challenge window (opens 2100-01-01T00:00:00.000Z)',
+    );
+  });
+
+  it('marks a replaced root after the challenge window', () => {
+    const cycle = {
+      cycleId: 3,
+      info: { ...INFO_3, replaced: true },
+      hasClaimed: null,
+    };
+    expect(cycleStatusText(cycle)).toBe('replaced; claims open');
+    expect(cycleStatusText({ ...cycle, info: INFO_3 })).toBe('claims open');
   });
 });
 
