@@ -35,6 +35,11 @@ const client = new SplitStreamClient({
 | `server` | no | Inject an already-constructed `rpc.Server` (a test seam) |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `submitRetryAttempts` | no | Submission attempts, including the first; default `3` |
+| `submitRetryBaseDelayMs` | no | Base delay for the bounded exponential backoff; default `500` |
+| `submitRetryMaxDelayMs` | no | Upper bound on any single retry delay; default `8000` |
+| `sleep` | no | Replace the retry timer (a test seam) |
+| `random` | no | Jitter source in `[0, 1]` (a test seam) |
 
 The constructor validates all four required values up front and throws
 `SplitStreamError` when one is missing or malformed, so a misconfigured client
@@ -90,9 +95,11 @@ const { hash, status } = await client.submitSigned(signedXdr);
 ```
 
 `submitSigned` decodes the envelope against the client's network passphrase,
-sends it, and polls until the transaction is final. It retries while the node
-answers `TRY_AGAIN_LATER` (three attempts, spaced by `pollIntervalMs`) and then
-fails with a clear message rather than hanging. A transaction that fails on-chain
+sends it, and polls until the transaction is final. Submission retries both
+transient transport failures and `TRY_AGAIN_LATER` responses with bounded
+exponential backoff plus jitter (three attempts by default), then fails with a
+clear message rather than hanging. Decode, validation and other permanent
+errors propagate immediately without a retry. A transaction that fails on-chain
 raises `SplitStreamError` with the contract's numeric code decoded into its name
 when the diagnostics carry one.
 
@@ -170,7 +177,9 @@ finds the entry, hashes its leaf, builds the tree and returns a `ClaimProof` wit
 The rest of the surface exists so the scheme can be checked locally:
 `merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofForLeaf`,
 `manifestToLeafInputs`, `computeMerkleRoot`, `computeManifestRoot` and
-`verifyMerkleProof`.
+`verifyMerkleProof`. `hashPair` accepts only two 32-byte `Uint8Array` values and
+throws `SplitStreamError` for any other length, so an invalid node can never
+silently produce a root that disagrees with the contract.
 
 The scheme is a port, and the port must stay byte-exact — a different leaf
 pre-image, leaf order or odd-node rule fails every claim with `InvalidProof` even

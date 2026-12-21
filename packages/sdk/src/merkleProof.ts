@@ -143,8 +143,19 @@ export function merkleLeaf(stellar: string, amount: bigint): Uint8Array {
 
 /** Hashes two child nodes, sorting the pair so the tree is order-independent. */
 export function hashPair(a: Uint8Array, b: Uint8Array): Uint8Array {
+  assertHashPairInput(a, 'hashPair first argument');
+  assertHashPairInput(b, 'hashPair second argument');
   const [left, right] = compareBytes(a, b) <= 0 ? [a, b] : [b, a];
   return sha256(concatBytes(left, right));
+}
+
+function assertHashPairInput(value: unknown, what: string): asserts value is Uint8Array {
+  if (!(value instanceof Uint8Array)) {
+    throw new SplitStreamError(`${what} must be a Uint8Array of ${MERKLE_HASH_BYTES} bytes`);
+  }
+  if (value.length !== MERKLE_HASH_BYTES) {
+    throw new SplitStreamError(`${what} must be ${MERKLE_HASH_BYTES} bytes, received ${value.length}`);
+  }
 }
 
 function assertHashSize(value: Uint8Array, what: string): void {

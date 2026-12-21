@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
+  MERKLE_HASH_BYTES,
   SplitStreamError,
   buildClaimProof,
   buildMerkleTree,
@@ -119,9 +120,10 @@ describe('buildMerkleTree', () => {
 });
 
 describe('hashPair', () => {
+  const left = new Uint8Array(MERKLE_HASH_BYTES).fill(0xaa);
+  const right = new Uint8Array(MERKLE_HASH_BYTES).fill(0xbb);
+
   it('is order-independent and is a bare SHA-256 of the sorted concatenation', () => {
-    const left = merkleLeaf(ADDRESS_A, AMOUNT_A);
-    const right = merkleLeaf(ADDRESS_B, AMOUNT_B);
     const ab = Buffer.from(hashPair(left, right)).toString('hex');
     const ba = Buffer.from(hashPair(right, left)).toString('hex');
     expect(ab).toBe(ba);
@@ -134,6 +136,58 @@ describe('hashPair', () => {
         : Buffer.concat([Buffer.from(right), Buffer.from(left)]);
     const undecorated = createHash('sha256').update(sorted).digest('hex');
     expect(ab).toBe(undecorated);
+  });
+
+  it('keeps the existing result for valid 32-byte inputs unchanged', () => {
+    expect(Buffer.from(hashPair(left, right)).toString('hex')).toBe(
+      'e2d80f78d79027556d6619a1400605abbdca6bb6eb24e0831e33ecd5466fa5f6',
+    );
+
+    const leafA = merkleLeaf(ADDRESS_A, AMOUNT_A);
+    const leafB = merkleLeaf(ADDRESS_B, AMOUNT_B);
+    expect(leafA).toHaveLength(MERKLE_HASH_BYTES);
+    expect(hashPair(leafA, leafB)).toHaveLength(MERKLE_HASH_BYTES);
+  });
+
+  it('rejects a first input shorter than the required length', () => {
+    expect(() => hashPair(new Uint8Array(MERKLE_HASH_BYTES - 1), right)).toThrow(SplitStreamError);
+    expect(() => hashPair(new Uint8Array(MERKLE_HASH_BYTES - 1), right)).toThrow(
+      /hashPair first argument must be 32 bytes, received 31/,
+    );
+  });
+
+  it('rejects a second input shorter than the required length', () => {
+    expect(() => hashPair(left, new Uint8Array(MERKLE_HASH_BYTES - 1))).toThrow(SplitStreamError);
+    expect(() => hashPair(left, new Uint8Array(MERKLE_HASH_BYTES - 1))).toThrow(
+      /hashPair second argument must be 32 bytes, received 31/,
+    );
+  });
+
+  it('rejects a first input longer than the required length', () => {
+    expect(() => hashPair(new Uint8Array(MERKLE_HASH_BYTES + 1), right)).toThrow(SplitStreamError);
+    expect(() => hashPair(new Uint8Array(MERKLE_HASH_BYTES + 1), right)).toThrow(
+      /hashPair first argument must be 32 bytes, received 33/,
+    );
+  });
+
+  it('rejects a second input longer than the required length', () => {
+    expect(() => hashPair(left, new Uint8Array(MERKLE_HASH_BYTES + 1))).toThrow(SplitStreamError);
+    expect(() => hashPair(left, new Uint8Array(MERKLE_HASH_BYTES + 1))).toThrow(
+      /hashPair second argument must be 32 bytes, received 33/,
+    );
+  });
+
+  it('rejects when both inputs are invalid', () => {
+    expect(() => hashPair(new Uint8Array(0), new Uint8Array(MERKLE_HASH_BYTES + 4))).toThrow(
+      /hashPair first argument must be 32 bytes, received 0/,
+    );
+  });
+
+  it('rejects values that are not Uint8Array instances', () => {
+    expect(() => hashPair([1, 2, 3] as unknown as Uint8Array, right)).toThrow(SplitStreamError);
+    expect(() => hashPair([1, 2, 3] as unknown as Uint8Array, right)).toThrow(
+      /hashPair first argument must be a Uint8Array of 32 bytes/,
+    );
   });
 });
 
