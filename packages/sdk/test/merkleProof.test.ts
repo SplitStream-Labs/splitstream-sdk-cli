@@ -163,6 +163,29 @@ describe('buildClaimProof', () => {
     expect(verifyMerkleProof(proofC.proof, proofC.leaf, proofC.computedRoot)).toBe(true);
   });
 
+  it('produces an empty proof for a one-entry manifest (single-leaf root)', () => {
+    const amount = 123_456_789n;
+    const leaf = Buffer.from(merkleLeaf(ADDRESS_A, amount)).toString('hex');
+    const manifest = {
+      cycleId: 1,
+      generatedAt: '2026-09-01T00:00:00.000Z',
+      poolAmount: amount,
+      totalIssuesClosed: 1,
+      dustRemainder: 0n,
+      merkleRoot: leaf,
+      entries: [{ github: 'ada', stellar: ADDRESS_A, issuesClosed: 1, amount }],
+    };
+
+    const proof = buildClaimProof(manifest, ADDRESS_A);
+
+    expect(proof.leaf).toBe(leaf);
+    expect(proof.proof).toEqual([]);
+    expect(proof.computedRoot).toBe(leaf);
+    expect(proof.manifestRoot).toBe(leaf);
+    expect(proof.rootMatches).toBe(true);
+    expect(verifyMerkleProof(proof.proof, proof.leaf, proof.computedRoot)).toBe(true);
+  });
+
   it('recomputes the root from the manifest rows', () => {
     expect(computeManifestRoot(goldenManifest())).toBe(GOLDEN.root3);
   });
