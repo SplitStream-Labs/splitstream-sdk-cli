@@ -69,30 +69,71 @@ export interface ContributorContribution {
 /**
  * Counts distinct issues closed per PR author, summed across every repo.
  *
- * Distinctness is per `owner/repo#issueNumber` - issue numbers are only unique
- * within a repo - so the same issue referenced by two PRs from the same author
- * is not double-counted. A PR that closes no issue contributes nothing, so an
- * author who only merged such PRs is absent (exactly as in splitstream-actions'
- * `countIssuesByContributor`). Highest count first, then handle.
+ * Distinctness is global by `repo#issueNumber`: an issue is counted once per
+ * cycle, even when several merged PRs close it. Credit goes to the earliest
+ * merged PR; ties are broken by `repo#issueNumber`, then by PR number. The same
+ * issue referenced by two PRs from one author is therefore not double-counted
+ * either. A PR that closes no new issue contributes nothing, so an author who
+ * only merged such PRs is absent. Highest count first, then handle.
  */
 export function countIssuesByContributor(
   pullRequests: readonly MergedPullRequest[],
 ): ContributorContribution[] {
+  // Process PR/issue pairs in merged-time order so the earliest PR to close an
+  // issue wins the credit. Ties use repo#issueNumber, then PR number.
+  const orderedIssues: Array<{ pr: MergedPullRequest; issueNumber: number }> = [];
+  for (const pr of pullRequests) {
+    if (!pr.author) continue;
+    for (const issueNumber of extractClosingIssueRefs(pr.body)) {
+      orderedIssues.push({ pr, issueNumber });
+    }
+  }
+  orderedIssues.sort((a, b) => {
+    const aTime = Date.parse(a.pr.mergedAt);
+    const bTime = Date.parse(b.pr.mergedAt);
+    const aValid = !Number.isNaN(aTime);
+    const bValid = !Number.isNaN(bTime);
+    if (aValid && bValid && aTime !== bTime) return aTime - bTime;
+    if (a.pr.mergedAt !== b.pr.mergedAt) {
+      return a.pr.mergedAt < b.pr.mergedAt ? -1 : 1;
+    }
+    const aKey = `${a.pr.repo}#${a.issueNumber}`;
+    const bKey = `${b.pr.repo}#${b.issueNumber}`;
+    if (aKey !== bKey) return aKey < bKey ? -1 : 1;
+    return a.pr.number - b.pr.number;
+  });
+
+  // First pass: decide which PR earns credit for each issue. This uses the
+  // sorted order above, so the earliest merged PR wins ties.
+  const seenIssues = new Set<string>();
+  const creditedIssueToPr = new Map<string, MergedPullRequest>();
+  for (const { pr, issueNumber } of orderedIssues) {
+    if (!pr.author) continue;
+    const issueKey = `${pr.repo}#${issueNumber}`;
+    if (seenIssues.has(issueKey)) continue;
+    seenIssues.add(issueKey);
+    creditedIssueToPr.set(issueKey, pr);
+  }
+
+  // Second pass: keep PRs and repositories in their original input order.
   const totals = new Map<
     string,
     { issues: Set<string>; repos: Set<string>; pullRequests: MergedPullRequest[] }
   >();
-
   for (const pr of pullRequests) {
     if (!pr.author) continue;
     const refs = extractClosingIssueRefs(pr.body);
     if (refs.length === 0) continue;
+    const creditedRefs = refs.filter(
+      (issueNumber) => creditedIssueToPr.get(`${pr.repo}#${issueNumber}`) === pr,
+    );
+    if (creditedRefs.length === 0) continue;
     const entry = totals.get(pr.author) ?? {
       issues: new Set<string>(),
       repos: new Set<string>(),
       pullRequests: [],
     };
-    for (const issueNumber of refs) {
+    for (const issueNumber of creditedRefs) {
       entry.issues.add(`${pr.repo}#${issueNumber}`);
     }
     entry.repos.add(pr.repo);

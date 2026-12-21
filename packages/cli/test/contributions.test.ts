@@ -86,6 +86,26 @@ describe('countIssuesByContributor', () => {
     const contributors = countIssuesByContributor([pullRequest({ author: null, body: 'Closes #1' })]);
     expect(contributors).toEqual([]);
   });
+
+  it('credits only the earliest merged PR when two authors close the same issue', () => {
+    const contributors = countIssuesByContributor([
+      pullRequest({ number: 2, author: 'grace', mergedAt: '2026-08-02T00:00:00Z', body: 'Fixes #7' }),
+      pullRequest({ number: 1, author: 'ada', mergedAt: '2026-08-01T00:00:00Z', body: 'Closes #7' }),
+    ]);
+    expect(contributors).toHaveLength(1);
+    expect(contributors[0]?.github).toBe('ada');
+    expect(contributors[0]?.issuesClosed).toBe(1);
+    expect(contributors[0]?.pullRequests.map((pr) => pr.number)).toEqual([1]);
+  });
+
+  it('breaks an exact merged-at tie by PR number', () => {
+    const contributors = countIssuesByContributor([
+      pullRequest({ number: 2, author: 'grace', mergedAt: '2026-08-01T00:00:00Z', body: 'Closes #9' }),
+      pullRequest({ number: 1, author: 'ada', mergedAt: '2026-08-01T00:00:00Z', body: 'Closes #9' }),
+    ]);
+    expect(contributors).toHaveLength(1);
+    expect(contributors[0]?.github).toBe('ada');
+  });
 });
 
 describe('estimateAllocations', () => {
