@@ -368,7 +368,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.getBalance,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       `balance of ${contributor}`,
     );
     return scValToBigInt(retval, 'get_balance');
@@ -408,7 +408,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.hasClaimed,
-      [u64ToScVal(id), addressToScVal(contributor)],
+      [u64ToScVal(id), addressToScVal(contributor, 'contributor')],
       `claim status of ${contributor} for cycle ${id}`,
     );
     return scValToBool(retval, 'has_claimed');
@@ -420,7 +420,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.getVesting,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       `vesting schedule of ${contributor}`,
     );
     if (isVoidScVal(retval)) return null;
@@ -451,7 +451,7 @@ export class SplitStreamClient {
     const retval = await this.simulateRead(
       this.token,
       TOKEN_METHODS.balance,
-      [addressToScVal(this.vaultContractId)],
+      [addressToScVal(this.vaultContractId, 'vaultContractId')],
       'vault token balance',
     );
     return scValToBigInt(retval, 'token.balance(vault)');
@@ -556,7 +556,7 @@ export class SplitStreamClient {
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.creditClaim,
-      [addressToScVal(contributor), u64ToScVal(id), i128ToScVal(amount), proofToScVal(proof)],
+      [addressToScVal(contributor, 'contributor'), u64ToScVal(id), i128ToScVal(amount), proofToScVal(proof)],
       `credit_claim for cycle ${id}`,
     );
   }
@@ -567,7 +567,7 @@ export class SplitStreamClient {
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.withdraw,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       'withdraw',
     );
   }
@@ -578,7 +578,7 @@ export class SplitStreamClient {
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.claimVested,
-      [addressToScVal(contributor)],
+      [addressToScVal(contributor, 'contributor')],
       'claim_vested',
     );
   }

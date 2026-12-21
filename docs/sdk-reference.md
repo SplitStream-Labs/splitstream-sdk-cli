@@ -207,6 +207,14 @@ The rest of the surface exists so the scheme can be checked locally:
 throws `SplitStreamError` for any other length, so an invalid node can never
 silently produce a root that disagrees with the contract.
 
+`merkleProofAtIndex(tree, index)` is exported too: it builds a proof from the
+leaf's position in `tree.leaves`, so it never depends on comparing hashes, and
+throws a `SplitStreamError` for an index outside the tree.
+`merkleProofForLeaf(tree, leaf)` is the same proof for callers holding the leaf
+hash: it finds the position through a per-tree index built on the first call,
+and if a hash repeats it proves the first position. `buildClaimProof` uses the
+position recorded for the contributor's address while the tree is built.
+
 `verifyMerkleProof` throws a `SplitStreamError` unless the leaf, every sibling
 and the root are each exactly 32 bytes, the same `BytesN<32>` the vault accepts.
 `buildMerkleTree` (and so `computeMerkleRoot`) throws one if the same Stellar
@@ -268,6 +276,12 @@ The XDR helpers keep the rest of the package out of the XDR classes:
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` accepts an empty proof
 (single-leaf tree) and rejects a sibling hash that is not a full 32 bytes
 locally, rather than letting the contract reject it.
+
+`addressToScVal(address, name?)` accepts only a Stellar account (`G...`) or
+contract (`C...`) address. Anything else, including a valid key of the wrong
+kind such as a muxed `M...` account, throws a `SplitStreamError` that starts
+with `name` (default `address`). A secret seed passed by mistake is not echoed
+in the message.
 
 [splitstream-core]: https://splitstream.gitbook.io/splitstream-core/
 [splitstream-actions]: https://splitstream.gitbook.io/splitstream-actions/
