@@ -49,8 +49,29 @@ const { hash, status } = await client.submitSigned(signedXdr);
 | `vaultContractId` | yes | Vault contract id (`C...`) |
 | `tokenContractId` | yes | Payout token contract id (`C...`) |
 | `server` | no | Inject an `rpc.Server` (a test seam) |
+| `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while awaiting a submission; default `2000`; must be finite and in `(0, 2147483647]` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000`; must be finite and in `(0, 2147483647]` |
+
+`serverOptions` uses the installed Stellar SDK's `rpc.Server.Options` type. It
+supports custom request headers, a per-request timeout in milliseconds, and
+`allowHttp` for HTTP endpoints. For example:
+
+```ts
+const client = new SplitStreamClient({
+  rpcUrl: 'https://private-rpc.example.com',
+  networkPassphrase: process.env.SPLITSTREAM_NETWORK_PASSPHRASE!,
+  vaultContractId: process.env.SPLITSTREAM_VAULT_CONTRACT_ID!,
+  tokenContractId: process.env.SPLITSTREAM_TOKEN_CONTRACT_ID!,
+  serverOptions: {
+    headers: { Authorization: `Bearer ${process.env.RPC_TOKEN}` },
+    timeout: 10_000,
+  },
+});
+```
+
+Set `allowHttp: true` only when connecting to an HTTP endpoint, such as a local
+development node. `serverOptions` is ignored when `server` is supplied.
 
 A missing or malformed value throws `SplitStreamError` at construction, so a misconfigured client fails immediately rather than at the first call.
 

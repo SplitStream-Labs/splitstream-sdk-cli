@@ -66,6 +66,8 @@ export interface SplitStreamClientOptions {
    * should leave this unset so the client builds its own from `rpcUrl`.
    */
   server?: rpc.Server;
+  /** Options passed to `rpc.Server` when the client constructs its own server. */
+  serverOptions?: rpc.Server.Options;
   /** Poll interval while waiting for a submitted transaction. Default 2000ms. */
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
@@ -163,7 +165,11 @@ export class SplitStreamClient {
     this.networkPassphrase = requireNonEmpty(options.networkPassphrase, 'networkPassphrase');
     this.vaultContractId = requireContractId(options.vaultContractId, 'vaultContractId');
     this.tokenContractId = requireContractId(options.tokenContractId, 'tokenContractId');
-    this.server = options.server ?? new rpc.Server(this.rpcUrl);
+    this.server =
+      options.server ??
+      (options.serverOptions === undefined
+        ? new rpc.Server(this.rpcUrl)
+        : new rpc.Server(this.rpcUrl, options.serverOptions));
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
     this.pollIntervalMs = requirePollMs(
