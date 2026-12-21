@@ -2,9 +2,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_MANIFEST_FETCH_TIMEOUT_MS,
+  ManifestFetchTimeoutError,
   ManifestNotFoundError,
   candidateLocalPaths,
   discoverManifestCycleIds,
@@ -292,6 +294,92 @@ describe('loadManifest cycleId validation', () => {
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
+  });
+describe('loadManifest remote timeout', () => {
+  it('times out a fetch that never resolves, aborts its signal, and names the timeout and URL', async () => {
+    vi.useFakeTimers();
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      const fetchImpl = vi.fn<FetchTextLike>((_url, init) => {
+        receivedSignal = init?.signal;
+        return new Promise(() => {});
+      });
+
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 50 });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(receivedSignal).toBeInstanceOf(AbortSignal);
+      expect(receivedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50);
+
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 50ms/);
+      await expect(result).rejects.toThrow(URL_FOR_CYCLE_3);
+      await expect(result).rejects.toThrow(/--manifest/);
+      await expect(result).rejects.not.toBeInstanceOf(ManifestNotFoundError);
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits 15 seconds by default before timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl: FetchTextLike = () => new Promise(() => {});
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+      let settled = false;
+      result.then(
+        () => { settled = true; },
+        () => { settled = true; },
+      );
+
+      await vi.advanceTimersByTimeAsync(DEFAULT_MANIFEST_FETCH_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 15000ms/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('also times out when the response headers arrive but the body never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      const fetchImpl: FetchTextLike = (_url, init) => {
+        receivedSignal = init?.signal;
+        return Promise.resolve({ ok: true, status: 200, text: () => new Promise(() => {}) });
+      };
+
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 25 });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+
+      await vi.advanceTimersByTimeAsync(25);
+
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 25ms/);
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a non-positive fetch timeout before starting a request', async () => {
+    const fetchImpl = vi.fn<FetchTextLike>(() => new Promise(() => {}));
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 0 }),
+    );
+
+    expect(error).not.toBeInstanceOf(ManifestFetchTimeoutError);
+    expect(message).toMatch(/invalid fetch timeout/);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
 

@@ -58,6 +58,7 @@ export interface ClaimFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  skipNetworkCheck?: boolean;
   derivationPath?: string;
   configPath?: string;
 }
@@ -278,6 +279,7 @@ async function executeClaim(
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
     ...(flags.token ? { tokenContractId: flags.token } : {}),
+    ...(flags.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
   });
   const chain = requireChainConfig(config);
   const devSecretKey = loadDevSecretKey();
@@ -303,7 +305,12 @@ async function executeClaim(
   });
 
   const proof = buildClaimProof(loaded.manifest, claimant);
-  const client = deps.client ?? new SplitStreamClient(chain);
+  const client =
+    deps.client ??
+    new SplitStreamClient({
+      ...chain,
+      verifyNetwork: !config.skipNetworkCheck,
+    });
   const [tokenDecimals, cycleInfo] = await Promise.all([
     client.getTokenDecimals(),
     client.getCycleInfo(proof.cycleId),
@@ -528,6 +535,7 @@ export function registerClaimCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
     .action(async (options: ClaimFlags, command: Command) => {
       const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
       await runClaim({

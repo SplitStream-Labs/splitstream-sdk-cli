@@ -249,6 +249,20 @@ export function isValidContractId(value: string): boolean {
   return typeof value === 'string' && StrKey.isValidContract(value);
 }
 
+/** True when `value` is an absolute `http://` or `https://` URL. */
+export function isValidRpcUrl(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed === '') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+}
+
 function asRecord(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new ManifestParseError(`${what} must be a JSON object`);

@@ -29,7 +29,25 @@ export interface ReportFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  skipNetworkCheck?: boolean;
   configPath?: string;
+}
+
+/** Injectable pieces of the report flow, so the command is testable end to end. */
+export interface ReportDependencies {
+  /**
+   * Test seam: an already-constructed client, so the flow can be exercised
+   * without dialing Soroban RPC. Production callers leave this unset.
+   */
+  client?: SplitStreamClient;
+}
+
+async function readTokenSymbolOptional(client: SplitStreamClient): Promise<string | undefined> {
+  try {
+    return await client.getTokenSymbol();
+  } catch {
+    return undefined;
+  }
 }
 
 export { mapWithConcurrency } from '../concurrency.js';
@@ -39,11 +57,6 @@ function parseCycleId(value: string | undefined): CycleId {
     throw new Error('--cycle <id> is required to generate a report');
   }
   return parseCycleIdArg(value);
-}
-
-/** Test seam: an already-constructed client, so no Soroban RPC is dialled. */
-export interface ReportDependencies {
-  client?: SplitStreamClient;
 }
 
 export async function runReport(
@@ -57,6 +70,7 @@ export async function runReport(
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
     ...(flags.token ? { tokenContractId: flags.token } : {}),
+    ...(flags.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
   });
   const chain = requireChainConfig(config);
   const cycleId = parseCycleId(flags.cycle);
@@ -69,14 +83,23 @@ export async function runReport(
     ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
-  const client = deps.client ?? new SplitStreamClient(chain);
+  const client =
+    deps.client ??
+    new SplitStreamClient({
+      ...chain,
+      verifyNetwork: !config.skipNetworkCheck,
+    });
   const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
   if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
     throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
   }
 
   // Token decimals are a property of the token contract, never the manifest.
-  const tokenDecimals = await client.getTokenDecimals();
+  // Token symbol is best-effort: non-standard tokens fall back to "tokens".
+  const [tokenDecimals, tokenSymbol] = await Promise.all([
+    client.getTokenDecimals(),
+    readTokenSymbolOptional(client),
+  ]);
 
   // Compare the manifest with the chain. A report built from a stale manifest
   // looks authoritative but describes allocations that cannot be claimed.
@@ -135,6 +158,7 @@ export async function runReport(
     manifest: loaded.manifest,
     entries,
     tokenDecimals,
+    ...(tokenSymbol === undefined ? {} : { tokenSymbol }),
     vaultContractId: chain.vaultContractId,
     network: networkLabel(chain.networkPassphrase),
     generatedAt: new Date(),
@@ -168,6 +192,7 @@ export function registerReportCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
     .action(async (options: ReportFlags, command: Command) => {
       const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
       const result = await runReport({
