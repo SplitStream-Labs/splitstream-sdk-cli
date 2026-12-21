@@ -4,6 +4,7 @@ import {
   countIssuesByContributor,
   estimateAllocations,
   extractClosingIssueRefs,
+  parseRepoSlug,
   type MergedPullRequest,
 } from '../src/contributions.js';
 import { ADDRESS_A } from './fixtures.js';
@@ -111,5 +112,36 @@ describe('estimateAllocations', () => {
     expect(allocations).toEqual([]);
     expect(totalIssuesClosed).toBe(0);
     expect(dustRemainder).toBe(500n);
+  });
+});
+
+describe('parseRepoSlug', () => {
+  it('parses HTTP(S) GitHub URLs with trailing slashes, .git, queries, and fragments', () => {
+    expect(parseRepoSlug('https://github.com/owner/repo')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo/')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git/')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo?tab=readme-ov-file')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo#readme')).toBe('owner/repo');
+    expect(parseRepoSlug('https://github.com/owner/repo.git/?ref=main#top')).toBe('owner/repo');
+    expect(parseRepoSlug('http://www.github.com/owner/repo/')).toBe('owner/repo');
+  });
+
+  it('parses SSH and bare-slug forms', () => {
+    expect(parseRepoSlug('git@github.com:owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('git@github.com:owner/repo')).toBe('owner/repo');
+    expect(parseRepoSlug('ssh://git@github.com/owner/repo.git')).toBe('owner/repo');
+    expect(parseRepoSlug('owner/repo')).toBe('owner/repo');
+  });
+
+  it('rejects non-GitHub hosts and malformed URLs', () => {
+    expect(parseRepoSlug('https://gitlab.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('https://notgithub.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('https://github.com.evil.com/owner/repo')).toBeNull();
+    expect(parseRepoSlug('git@gitlab.com:owner/repo.git')).toBeNull();
+    expect(parseRepoSlug('git@notgithub.com:owner/repo.git')).toBeNull();
+    expect(parseRepoSlug('https://github.com/owner/repo/issues/1')).toBeNull();
+    expect(parseRepoSlug('https://github.com/owner/.git')).toBeNull();
+    expect(parseRepoSlug('')).toBeNull();
   });
 });
