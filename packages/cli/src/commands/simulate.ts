@@ -53,6 +53,7 @@ export interface SimulateFlags {
   json?: boolean;
   explain?: boolean;
   verbose?: boolean;
+  configPath?: string;
 }
 
 export interface PullRequestProvenance {
@@ -265,7 +266,10 @@ async function resolveSince(
 }
 
 export async function runSimulate(flags: SimulateFlags): Promise<SimulationResult> {
-  const config = loadConfig({ verbose: flags.verbose === true });
+  const config = loadConfig({
+    verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
+  });
   const repos = requestedRepos(flags);
 
   let cycleId: number | null = null;
@@ -428,8 +432,13 @@ export function registerSimulateCommand(program: Command): void {
     .option('--max-prs <n>', 'maximum number of merged pull requests to consider', '300')
     .option('--json', 'print the result as JSON instead of a table')
     .option('--explain', 'print JSON with contributor and pull request provenance')
-    .action(async (options: SimulateFlags) => {
-      const result = await runSimulate(options);
+    .action(async (options: SimulateFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runSimulate({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (options.json || options.explain) {
         process.stdout.write(`${serializeSimulation(result)}\n`);
         return;
