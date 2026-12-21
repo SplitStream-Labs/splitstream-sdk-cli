@@ -284,6 +284,12 @@ export async function createHardwareSigner(
         const signature = signatureFromLedgerResult(
           await app.signTransaction(derivationPath, transaction.signatureBase()),
         );
+        // Stellar signs the hash of signatureBase, matching Transaction.sign().
+        if (!Keypair.fromPublicKey(publicKey).verify(transaction.hash(), signature)) {
+          throw new SplitStreamError(
+            'the Ledger signature does not match the expected public key and transaction',
+          );
+        }
         transaction.addDecoratedSignature(
           new xdr.DecoratedSignature({
             hint: StrKey.decodeEd25519PublicKey(publicKey).slice(-4),
