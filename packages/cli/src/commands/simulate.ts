@@ -53,6 +53,7 @@ export interface SimulateFlags {
   json?: boolean;
   explain?: boolean;
   verbose?: boolean;
+  configPath?: string;
 }
 
 export interface PullRequestProvenance {
@@ -239,6 +240,7 @@ async function resolveSince(
   flags: SimulateFlags,
   cycleId: number | null,
   repos: readonly string[],
+  githubToken?: string,
 ): Promise<string | undefined> {
   if (flags.since !== undefined) {
     if (Number.isNaN(Date.parse(flags.since))) {
@@ -252,6 +254,7 @@ async function resolveSince(
       cycleId: cycleId - 1,
       ...(repos[0] ? { repo: repos[0] } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(githubToken ? { githubToken } : {}),
     });
     return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
   } catch (error) {
@@ -261,7 +264,10 @@ async function resolveSince(
 }
 
 export async function runSimulate(flags: SimulateFlags): Promise<SimulationResult> {
-  const config = loadConfig({ verbose: flags.verbose === true });
+  const config = loadConfig({
+    verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
+  });
   const repos = requestedRepos(flags);
 
   let cycleId: number | null = null;
@@ -284,6 +290,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
         ...(repos[0] ? { repo: repos[0] } : {}),
         ...(flags.ref ? { gitRef: flags.ref } : {}),
+        ...(config.githubToken ? { githubToken: config.githubToken } : {}),
       });
       cycleId = loaded.manifest.cycleId;
       poolAmount = loaded.manifest.poolAmount;
@@ -307,7 +314,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
     );
   }
 
-  const since = await resolveSince(flags, cycleId, repos);
+  const since = await resolveSince(flags, cycleId, repos, config.githubToken);
   const maxPrs = parsePositiveInt(flags.maxPrs, '--max-prs') ?? 300;
 
   const pullRequests = await fetchMergedPullRequests({
@@ -424,8 +431,13 @@ export function registerSimulateCommand(program: Command): void {
     .option('--max-prs <n>', 'maximum number of merged pull requests to consider', '300')
     .option('--json', 'print the result as JSON instead of a table')
     .option('--explain', 'print JSON with contributor and pull request provenance')
-    .action(async (options: SimulateFlags) => {
-      const result = await runSimulate(options);
+    .action(async (options: SimulateFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runSimulate({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (options.json || options.explain) {
         process.stdout.write(`${serializeSimulation(result)}\n`);
         return;

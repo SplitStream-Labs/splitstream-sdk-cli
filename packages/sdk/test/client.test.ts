@@ -14,7 +14,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError } from '../src/index.js';
+import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -46,13 +46,16 @@ function fakeServer(stub: ServerStub): rpc.Server {
   return stub as unknown as rpc.Server;
 }
 
-function client(stub: ServerStub, extra: Partial<TestConfig> = {}): SplitStreamClient {
+function client(
+  stub: ServerStub,
+  extra: Partial<Omit<SplitStreamClientOptions, 'server'>> = {},
+): SplitStreamClient {
   return new SplitStreamClient({
     ...CONFIG,
-    ...extra,
-    server: fakeServer(stub),
     pollIntervalMs: 1,
     pollTimeoutMs: 500,
+    ...extra,
+    server: fakeServer(stub),
   });
 }
 
@@ -261,6 +264,53 @@ describe('SplitStreamClient constructor', () => {
           pollTimeoutMs: 250,
         }),
     ).not.toThrow();
+  });
+
+  it('rejects non-positive, non-finite and out-of-range pollIntervalMs', () => {
+    const invalid = [
+      0,
+      -1,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      2_147_483_648,
+      '100' as unknown as number,
+      null as unknown as number,
+    ];
+    for (const value of invalid) {
+      expect(() => client({}, { pollIntervalMs: value })).toThrow(SplitStreamError);
+      expect(() => client({}, { pollIntervalMs: value })).toThrow(/pollIntervalMs/);
+      expect(() => client({}, { pollIntervalMs: value })).toThrow(/finite positive/);
+    }
+  });
+
+  it('rejects non-positive, non-finite and out-of-range pollTimeoutMs', () => {
+    const invalid = [
+      0,
+      -1,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      2_147_483_648,
+      '60000' as unknown as number,
+      null as unknown as number,
+    ];
+    for (const value of invalid) {
+      expect(() => client({}, { pollTimeoutMs: value })).toThrow(SplitStreamError);
+      expect(() => client({}, { pollTimeoutMs: value })).toThrow(/pollTimeoutMs/);
+      expect(() => client({}, { pollTimeoutMs: value })).toThrow(/finite positive/);
+    }
+  });
+
+  it('accepts finite positive poll timings and defaults them when omitted', () => {
+    expect(() => client({}, { pollIntervalMs: 250, pollTimeoutMs: 1_000 })).not.toThrow();
+    expect(() => client({}, { pollIntervalMs: 0.5 })).not.toThrow();
+    expect(() =>
+      client({}, { pollIntervalMs: 2_147_483_647, pollTimeoutMs: 2_147_483_647 }),
+    ).not.toThrow();
+    expect(() => new SplitStreamClient({ ...CONFIG, server: fakeServer({}) })).not.toThrow();
   });
 });
 
