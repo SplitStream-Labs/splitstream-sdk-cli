@@ -194,17 +194,17 @@ finds the entry, hashes its leaf, builds the tree and returns a `ClaimProof` wit
 `manifestRoot` and `rootMatches`.
 
 The rest of the surface exists so the scheme can be checked locally:
-`merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofAtIndex`,
-`merkleProofForLeaf`, `manifestToLeafInputs`, `computeMerkleRoot`,
-`computeManifestRoot` and `verifyMerkleProof`.
+`merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofForLeaf`,
+`manifestToLeafInputs`, `computeMerkleRoot`, `computeManifestRoot` and
+`verifyMerkleProof`.
 
-`merkleProofAtIndex(tree, index)` builds a proof from the leaf's position in
-`tree.leaves`, so it never depends on comparing hashes, and throws a
-`SplitStreamError` for an index outside the tree. `merkleProofForLeaf(tree,
-leaf)` is the same proof for callers holding the leaf hash: it finds the
-position through a per-tree index built on the first call, and if a hash
-repeats it proves the first position. `buildClaimProof` uses the position
-recorded for the contributor's address while the tree is built.
+`merkleProofAtIndex(tree, index)` is exported too: it builds a proof from the
+leaf's position in `tree.leaves`, so it never depends on comparing hashes, and
+throws a `SplitStreamError` for an index outside the tree.
+`merkleProofForLeaf(tree, leaf)` is the same proof for callers holding the leaf
+hash: it finds the position through a per-tree index built on the first call,
+and if a hash repeats it proves the first position. `buildClaimProof` uses the
+position recorded for the contributor's address while the tree is built.
 
 `verifyMerkleProof` throws a `SplitStreamError` unless the leaf, every sibling
 and the root are each exactly 32 bytes, the same `BytesN<32>` the vault accepts.
