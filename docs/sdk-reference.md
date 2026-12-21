@@ -194,9 +194,17 @@ finds the entry, hashes its leaf, builds the tree and returns a `ClaimProof` wit
 `manifestRoot` and `rootMatches`.
 
 The rest of the surface exists so the scheme can be checked locally:
-`merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofForLeaf`,
-`manifestToLeafInputs`, `computeMerkleRoot`, `computeManifestRoot` and
-`verifyMerkleProof`.
+`merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofAtIndex`,
+`merkleProofForLeaf`, `manifestToLeafInputs`, `computeMerkleRoot`,
+`computeManifestRoot` and `verifyMerkleProof`.
+
+`merkleProofAtIndex(tree, index)` builds a proof from the leaf's position in
+`tree.leaves`, so it never depends on comparing hashes, and throws a
+`SplitStreamError` for an index outside the tree. `merkleProofForLeaf(tree,
+leaf)` is the same proof for callers holding the leaf hash: it finds the
+position through a per-tree index built on the first call, and if a hash
+repeats it proves the first position. `buildClaimProof` uses the position
+recorded for the contributor's address while the tree is built.
 
 `verifyMerkleProof` throws a `SplitStreamError` unless the leaf, every sibling
 and the root are each exactly 32 bytes, the same `BytesN<32>` the vault accepts.
@@ -259,6 +267,12 @@ The XDR helpers keep the rest of the package out of the XDR classes:
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` accepts an empty proof
 (single-leaf tree) and rejects a sibling hash that is not a full 32 bytes
 locally, rather than letting the contract reject it.
+
+`addressToScVal(address, name?)` accepts only a Stellar account (`G...`) or
+contract (`C...`) address. Anything else, including a valid key of the wrong
+kind such as a muxed `M...` account, throws a `SplitStreamError` that starts
+with `name` (default `address`). A secret seed passed by mistake is not echoed
+in the message.
 
 [splitstream-core]: https://splitstream.gitbook.io/splitstream-core/
 [splitstream-actions]: https://splitstream.gitbook.io/splitstream-actions/
