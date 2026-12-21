@@ -189,6 +189,25 @@ describe('collectStatus', () => {
     expect(result.manifest).toBeNull();
     expect(result.manifestError).toMatch(/entries must be an array/);
   });
+  it('rejects an invalid --contributor address before making any RPC calls', async () => {
+    const spy = vi.fn();
+    const client = {
+      getTokenDecimals: spy,
+      getReserveBalance: spy,
+      getTotalCredited: spy,
+      getVestingReserved: spy,
+      getAvailableFunds: spy,
+      getCycleInfo: spy,
+      hasClaimed: spy,
+      getBalance: spy,
+      getVesting: spy,
+    } as unknown as SplitStreamClient;
+
+    await expect(
+      collectStatus(client, { cycle: '3', contributor: 'GABC' }, META),
+    ).rejects.toThrow(/GABC/);
+    expect(spy).not.toHaveBeenCalled();
+  });
 });
 
 describe('serializeStatus', () => {

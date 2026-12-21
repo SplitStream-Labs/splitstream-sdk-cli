@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   formatTokenAmountWithSeparators,
+  isValidStellarAddress,
   parseTokenAmount,
   truncateAddress,
 } from '@splitstream/sdk';
@@ -106,19 +107,46 @@ export function buildSimulation(input: {
   };
 }
 
+function normalizeHandle(handle: string): string {
+  return handle.trim().replace(/^@+/, '').toLowerCase();
+}
+
 /** Reads a `{ "handle": "G..." }` address map, when one is supplied. */
 export function readAddressMap(path: string | undefined): Record<string, string> {
   if (!path) return {};
-  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`could not read address map at ${path}: ${message}`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`the address map at ${path} is not valid JSON: ${message}`);
+  }
+
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error(`the address map at ${path} must be a JSON object of handle -> Stellar address`);
   }
+
   const map: Record<string, string> = {};
   for (const [handle, address] of Object.entries(parsed as Record<string, unknown>)) {
+    const normalized = normalizeHandle(handle);
     if (typeof address !== 'string') {
       throw new Error(`the address map at ${path} has a non-string address for "${handle}"`);
     }
-    map[handle] = address;
+    const trimmed = address.trim();
+    if (!isValidStellarAddress(trimmed)) {
+      throw new Error(`the address map at ${path} has an invalid Stellar address for "${handle}": "${address}"`);
+    }
+    map[normalized] = trimmed;
+    map[`@${normalized}`] = trimmed;
   }
   return map;
 }

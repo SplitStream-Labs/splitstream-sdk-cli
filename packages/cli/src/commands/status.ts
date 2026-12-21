@@ -3,6 +3,7 @@ import {
   formatTokenAmount,
   formatTokenAmountWithSeparators,
   isClaimWindowOpen,
+  isValidStellarAddress,
   truncateAddress,
   type CycleInfo,
   type Manifest,
@@ -126,6 +127,10 @@ export async function collectStatus(
   cwd: string = process.cwd(),
   githubToken?: string,
 ): Promise<StatusResult> {
+  if (flags.contributor !== undefined && !isValidStellarAddress(flags.contributor)) {
+    throw new Error(`Invalid Stellar address for --contributor: "${flags.contributor}"`);
+  }
+
   const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
     await Promise.all([
       client.getTokenDecimals(),
