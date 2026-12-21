@@ -1,9 +1,9 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SplitStreamClient, type CycleInfo } from '@splitstream/sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   collectStatus,
@@ -88,6 +88,24 @@ describe('resolveCycleIds', () => {
 });
 
 describe('collectStatus', () => {
+  it('authenticates private manifests without including the token in status output', async () => {
+    const token = 'status-private-token';
+    const json = readFileSync(writeManifestFile({ cycleId: 3 }), 'utf8');
+    const fetch = vi.fn(async () => ({ ok: true, status: 200, text: async () => json }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const result = await collectStatus(fakeClient(), { cycle: '3', repo: 'owner/private' }, META, process.cwd(), token);
+      expect(result.manifest?.cycleId).toBe(3);
+      expect(fetch).toHaveBeenCalledWith(
+        'https://api.github.com/repos/owner/private/contents/manifests/cycle-3.json?ref=main',
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }),
+      );
+      expect(serializeStatus(result)).not.toContain(token);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows the maintainer aggregate, including the last manifest summary', async () => {
     const flags: StatusFlags = { cycles: '2', cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
     const result = await collectStatus(fakeClient(), flags, META);
@@ -170,6 +188,25 @@ describe('collectStatus', () => {
 
     expect(result.manifest).toBeNull();
     expect(result.manifestError).toMatch(/entries must be an array/);
+  });
+  it('rejects an invalid --contributor address before making any RPC calls', async () => {
+    const spy = vi.fn();
+    const client = {
+      getTokenDecimals: spy,
+      getReserveBalance: spy,
+      getTotalCredited: spy,
+      getVestingReserved: spy,
+      getAvailableFunds: spy,
+      getCycleInfo: spy,
+      hasClaimed: spy,
+      getBalance: spy,
+      getVesting: spy,
+    } as unknown as SplitStreamClient;
+
+    await expect(
+      collectStatus(client, { cycle: '3', contributor: 'GABC' }, META),
+    ).rejects.toThrow(/GABC/);
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 

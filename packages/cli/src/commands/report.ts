@@ -1,10 +1,17 @@
 import { SplitStreamClient } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../report.js';
+import {
+  DEFAULT_REPORT_PATH,
+  describeRootStatus,
+  generateReport,
+  writeReport,
+  type ReportEntry,
+} from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
 
@@ -21,38 +28,10 @@ export interface ReportFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  configPath?: string;
 }
 
-/** Runs `fn` over `items` with a bounded number of in-flight promises. */
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results: R[] = new Array(items.length);
-  let cursor = 0;
-  let aborted = false;
-  const workerCount = Math.max(1, Math.min(limit, items.length));
-
-  const workers = Array.from({ length: workerCount }, async () => {
-    for (;;) {
-      if (aborted) return;
-      const index = cursor;
-      cursor += 1;
-      if (index >= items.length) return;
-      try {
-        results[index] = await fn(items[index] as T, index);
-      } catch (error) {
-        aborted = true;
-        throw error;
-      }
-    }
-  });
-
-  await Promise.all(workers);
-  return results;
-}
+export { mapWithConcurrency } from '../concurrency.js';
 
 function parseCycleId(value: string | undefined): number {
   if (value === undefined) {
@@ -65,9 +44,18 @@ function parseCycleId(value: string | undefined): number {
   return parsed;
 }
 
-export async function runReport(flags: ReportFlags): Promise<{ path: string | null; content: string }> {
+/** Test seam: an already-constructed client, so no Soroban RPC is dialled. */
+export interface ReportDependencies {
+  client?: SplitStreamClient;
+}
+
+export async function runReport(
+  flags: ReportFlags,
+  deps: ReportDependencies = {},
+): Promise<{ path: string | null; content: string }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
     ...(flags.rpcUrl ? { rpcUrl: flags.rpcUrl } : {}),
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
@@ -81,20 +69,14 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
     ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
     ...(flags.repo ? { repo: flags.repo } : {}),
     ...(flags.ref ? { gitRef: flags.ref } : {}),
+    ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
-  const client = new SplitStreamClient(chain);
+  const client = deps.client ?? new SplitStreamClient(chain);
   const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
   if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
     throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
   }
-
-  process.stdout.write(
-    note(
-      `Reading claim status for ${loaded.manifest.entries.length} contributors ` +
-        `(${concurrency} at a time)...\n`,
-    ),
-  );
 
   // Token decimals are a property of the token contract, never the manifest.
   const tokenDecimals = await client.getTokenDecimals();
@@ -108,20 +90,34 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
   } catch (error) {
     cycleInfoError = error instanceof Error ? error.message : String(error);
   }
-  const rootSummary =
-    cycleInfoError !== undefined
-      ? 'not checked (the on-chain read failed)'
-      : cycleInfo === null
-        ? 'MISMATCH (no root posted on-chain)'
-        : cycleInfo.root === loaded.manifest.merkleRoot
-          ? 'matches the on-chain root'
-          : 'MISMATCH (manifest root differs from the on-chain root)';
-  process.stdout.write(note(`Root check: ${rootSummary}.\n`));
-  if (rootSummary.startsWith('MISMATCH')) {
+  const rootStatus = describeRootStatus({
+    manifest: loaded.manifest,
+    cycleInfo,
+    ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
+  });
+  process.stdout.write(note(`Root check: ${rootStatus.summary}.\n`));
+  if (rootStatus.summary.startsWith('MISMATCH')) {
     process.stdout.write(
       warn(
         'the manifest does not match the vault; the report records this mismatch and the numbers ' +
           'are not claimable until it is resolved.\n',
+      ),
+    );
+  }
+
+  // With no root posted nothing can have been claimed, so per-contributor
+  // reads would only be slow and could bury the "no root posted" warning under
+  // unrelated RPC errors. Report every entry as unclaimed without calling out.
+  const cycleUnposted = cycleInfoError === undefined && cycleInfo === null;
+  if (cycleUnposted) {
+    process.stdout.write(
+      note('No root is posted for this cycle; skipping claim-status reads (all entries shown as unclaimed).\n'),
+    );
+  } else {
+    process.stdout.write(
+      note(
+        `Reading claim status for ${loaded.manifest.entries.length} contributors ` +
+          `(${concurrency} at a time)...\n`,
       ),
     );
   }
@@ -134,7 +130,7 @@ export async function runReport(flags: ReportFlags): Promise<{ path: string | nu
       address: entry.stellar,
       issuesClosed: entry.issuesClosed,
       amount: entry.amount,
-      claimed: await client.hasClaimed(loaded.manifest.cycleId, entry.stellar),
+      claimed: cycleUnposted ? false : await client.hasClaimed(loaded.manifest.cycleId, entry.stellar),
     }),
   );
 
@@ -175,8 +171,13 @@ export function registerReportCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: ReportFlags) => {
-      const result = await runReport(options);
+    .action(async (options: ReportFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runReport({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (result.path === null) {
         process.stdout.write(result.content);
         return;
