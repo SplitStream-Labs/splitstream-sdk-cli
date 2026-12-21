@@ -16,5 +16,17 @@ export default defineConfig({
   },
   test: {
     include: ['test/**/*.test.ts'],
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts'],
+      reporter: ['text', 'lcov', 'json-summary'],
+      reportsDirectory: './coverage',
+      thresholds: {
+        statements: 55,
+        branches: 42,
+        functions: 58,
+        lines: 55,
+      },
+    },
   },
 });

@@ -45,18 +45,21 @@ export function note(text: string): string {
 
 /**
  * Prints an error the way a terminal user expects: one clear sentence, with the
- * raw stack reserved for `--verbose`.
+ * raw stack and error details reserved for `--verbose`.
  */
 export function printError(error: unknown, verbose: boolean): void {
-  if (verbose && error instanceof Error && error.stack) {
-    console.error(chalk.red(error.stack));
-    return;
-  }
-
   if (error instanceof SplitStreamError) {
     const suffix = error.code === undefined ? '' : chalk.gray(` [${error.codeName ?? error.code}]`);
     console.error(failure(error.message + suffix));
-    if (error.details) console.error(note(`  ${error.details}`));
+    if (verbose) {
+      if (error.details) console.error(note(`  ${error.details}`));
+      if (error.stack) console.error(chalk.red(error.stack));
+    }
+    return;
+  }
+
+  if (verbose && error instanceof Error && error.stack) {
+    console.error(chalk.red(error.stack));
     return;
   }
 
