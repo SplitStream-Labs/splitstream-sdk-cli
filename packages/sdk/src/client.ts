@@ -72,6 +72,22 @@ export interface SplitStreamClientOptions {
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
   pollTimeoutMs?: number;
+  /** Submission attempts, including the first. Default 3. */
+  submitRetryAttempts?: number;
+  /** Base delay for the bounded exponential backoff between retries. Default 500ms. */
+  submitRetryBaseDelayMs?: number;
+  /** Upper bound on any single retry delay. Default 8000ms. */
+  submitRetryMaxDelayMs?: number;
+  /**
+   * Test seam: replaces the timer used between submission retries. Production
+   * callers should leave this unset.
+   */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * Test seam: jitter source in `[0, 1]`. Production callers should leave this
+   * unset so `Math.random` is used.
+   */
+  random?: () => number;
 }
 
 /** Result of {@link SplitStreamClient.submitSigned}. */
@@ -83,12 +99,89 @@ export interface SubmittedTransaction {
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
 const MAX_TIMER_MS = 2_147_483_647;
-const SUBMIT_RETRY_ATTEMPTS = 3;
+const DEFAULT_SUBMIT_RETRY_ATTEMPTS = 3;
+const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = 500;
+const DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS = 8_000;
+/** Jittered delays stay within 50%-100% of the exponential step. */
+const RETRY_JITTER_FLOOR = 0.5;
+
+const RETRYABLE_TRANSPORT_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETRESET',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const NON_RETRYABLE_TRANSPORT_CODES = new Set([
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'ERR_INVALID_ARG_TYPE',
+  'ERR_INVALID_URL',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+const RETRYABLE_TRANSPORT_NAMES = new Set(['FetchError', 'NetworkError', 'TimeoutError']);
+
+const RETRYABLE_TRANSPORT_PATTERN =
+  /fetch failed|network (?:error|failure|request failed|is down)|socket hang up|connection (?:reset|refused|closed|terminated|error|failed)|econnreset|econnrefused|etimedout|eai_again|enotfound|epipe|timeout|timed out|temporar(?:il)?y unavailable|service unavailable|bad gateway|gateway time-?out|too many requests/i;
+
+const NON_RETRYABLE_TRANSPORT_PATTERN =
+  /decode|deserializ|malform|invalid|validation|unauthori[sz]ed|forbidden|not found|certificate|signature/i;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+function readStringProperty(value: object, key: 'code' | 'name'): string | undefined {
+  const candidate = (value as Record<string, unknown>)[key];
+  return typeof candidate === 'string' ? candidate : undefined;
+}
+
+/**
+ * Whether a thrown error is a transient transport failure worth retrying.
+ *
+ * Only explicitly recognised network failures are retryable. Decode,
+ * validation, authentication and other permanent errors propagate immediately.
+ */
+function isRetryableTransportError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 4 && current !== null && typeof current === 'object'; depth += 1) {
+    if (seen.has(current)) break;
+    seen.add(current);
+
+    if (current instanceof SplitStreamError) return false;
+
+    const code = readStringProperty(current, 'code')?.toUpperCase();
+    if (code !== undefined) {
+      if (NON_RETRYABLE_TRANSPORT_CODES.has(code)) return false;
+      if (RETRYABLE_TRANSPORT_CODES.has(code)) return true;
+    }
+
+    const name = readStringProperty(current, 'name');
+    if (name !== undefined && RETRYABLE_TRANSPORT_NAMES.has(name)) return true;
+
+    current = 'cause' in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+
+  const message = error instanceof Error ? error.message : String(error);
+  if (NON_RETRYABLE_TRANSPORT_PATTERN.test(message)) return false;
+  return RETRYABLE_TRANSPORT_PATTERN.test(message);
 }
 
 function requireNonEmpty(value: string | undefined, name: string): string {
@@ -137,6 +230,19 @@ function requirePollMs(value: unknown, name: string, fallback: number): number {
   return value;
 }
 
+function requirePositiveInteger(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new SplitStreamError(`${name} must be a positive integer, received ${String(value)}`);
+  }
+  return value;
+}
+
+function clampUnitInterval(value: number): number {
+  if (!Number.isFinite(value)) return RETRY_JITTER_FLOOR;
+  return Math.min(1, Math.max(0, value));
+}
+
 /**
  * Typed client for the deployed splitstream-core vault.
  *
@@ -157,6 +263,11 @@ export class SplitStreamClient {
   private readonly token: Contract;
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
+  private readonly submitRetryAttempts: number;
+  private readonly submitRetryBaseDelayMs: number;
+  private readonly submitRetryMaxDelayMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
   /** All-zero account used as the source for read-only simulations. */
   private readonly simulationSource: string;
 
@@ -187,6 +298,28 @@ export class SplitStreamClient {
         `pollTimeoutMs (${this.pollTimeoutMs}) must be greater than or equal to pollIntervalMs (${this.pollIntervalMs})`,
       );
     }
+    this.submitRetryAttempts = requirePositiveInteger(
+      options.submitRetryAttempts,
+      DEFAULT_SUBMIT_RETRY_ATTEMPTS,
+      'submitRetryAttempts',
+    );
+    this.submitRetryBaseDelayMs = requirePollMs(
+      options.submitRetryBaseDelayMs,
+      'submitRetryBaseDelayMs',
+      DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS,
+    );
+    this.submitRetryMaxDelayMs = requirePollMs(
+      options.submitRetryMaxDelayMs,
+      'submitRetryMaxDelayMs',
+      DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS,
+    );
+    if (this.submitRetryMaxDelayMs < this.submitRetryBaseDelayMs) {
+      throw new SplitStreamError(
+        `submitRetryMaxDelayMs (${this.submitRetryMaxDelayMs}) must be greater than or equal to submitRetryBaseDelayMs (${this.submitRetryBaseDelayMs})`,
+      );
+    }
+    this.sleep = options.sleep ?? delay;
+    this.random = options.random ?? Math.random;
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 
@@ -509,18 +642,26 @@ export class SplitStreamClient {
   private async sendWithRetry(
     transaction: Transaction | FeeBumpTransaction,
   ): Promise<rpc.Api.SendTransactionResponse> {
-    let last: rpc.Api.SendTransactionResponse | undefined;
+    let lastResponse: rpc.Api.SendTransactionResponse | undefined;
+    let lastTransportError: unknown;
 
-    for (let attempt = 1; attempt <= SUBMIT_RETRY_ATTEMPTS; attempt += 1) {
-      let sent: rpc.Api.SendTransactionResponse;
+    for (let attempt = 1; attempt <= this.submitRetryAttempts; attempt += 1) {
+      let sent: rpc.Api.SendTransactionResponse | undefined;
+      lastTransportError = undefined;
+
       try {
         sent = await this.server.sendTransaction(transaction);
       } catch (error) {
-        throw toSplitStreamError(error, 'submitting the signed transaction');
+        if (!isRetryableTransportError(error)) {
+          throw toSplitStreamError(error, 'submitting the signed transaction');
+        }
+        lastTransportError = error;
       }
 
-      if (sent.status !== 'TRY_AGAIN_LATER') {
-        if (sent.status === 'ERROR') {
+      if (sent !== undefined) {
+        if (sent.status === 'TRY_AGAIN_LATER') {
+          lastResponse = sent;
+        } else if (sent.status === 'ERROR') {
           const code = findContractErrorCode(sent.diagnosticEvents);
           if (code !== null) {
             throw contractError(code, 'submission', safeToXdr(sent.errorResult));
@@ -529,21 +670,35 @@ export class SplitStreamClient {
             'the network rejected the transaction before inclusion',
             { details: sent.errorResult ? safeToXdr(sent.errorResult) : `status=${sent.status}` },
           );
+        } else {
+          return sent;
         }
-        return sent;
       }
 
-      last = sent;
-      if (attempt < SUBMIT_RETRY_ATTEMPTS) {
-        await delay(this.pollIntervalMs);
+      if (attempt < this.submitRetryAttempts) {
+        await this.sleep(this.retryDelayMs(attempt));
       }
     }
 
+    if (lastTransportError !== undefined) {
+      throw toSplitStreamError(lastTransportError, 'submitting the signed transaction');
+    }
+
     throw new SplitStreamError(
-      `the RPC node kept answering TRY_AGAIN_LATER after ${SUBMIT_RETRY_ATTEMPTS} attempts; ` +
+      `the RPC node kept answering TRY_AGAIN_LATER after ${this.submitRetryAttempts} attempts; ` +
         'the network may be congested (or this transaction is not the next sequence number)',
-      { details: last ? `hash=${last.hash}` : undefined },
+      { details: lastResponse ? `hash=${lastResponse.hash}` : undefined },
     );
+  }
+
+  /** Bounded exponential backoff with jitter for the given failed attempt. */
+  private retryDelayMs(failedAttempt: number): number {
+    const exponential = Math.min(
+      this.submitRetryMaxDelayMs,
+      this.submitRetryBaseDelayMs * 2 ** (failedAttempt - 1),
+    );
+    const jitter = RETRY_JITTER_FLOOR + clampUnitInterval(this.random()) * (1 - RETRY_JITTER_FLOOR);
+    return Math.min(this.submitRetryMaxDelayMs, Math.round(exponential * jitter));
   }
 
   private assertAddress(address: string, name: string): void {
