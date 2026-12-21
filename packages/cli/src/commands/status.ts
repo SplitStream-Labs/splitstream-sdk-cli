@@ -250,10 +250,11 @@ function shortRoot(root: string | null): string {
 /** One-word state of a posted cycle, including the challenge window. */
 export function cycleStatusText(cycle: CycleStatus): string {
   if (cycle.info === null) return 'not posted';
-  if (cycle.info.claimsStarted) return 'claims started';
-  if (isClaimWindowOpen(cycle.info)) return 'claims open';
+  const replaced = cycle.info.replaced ? 'replaced; ' : '';
+  if (cycle.info.claimsStarted) return `${replaced}claims started`;
+  if (isClaimWindowOpen(cycle.info)) return `${replaced}claims open`;
   const opensAt = new Date(Number(cycle.info.claimsOpenAt) * 1000).toISOString();
-  return `challenge window (opens ${opensAt})`;
+  return `${replaced}challenge window (opens ${opensAt})`;
 }
 
 export function printStatus(result: StatusResult): void {
