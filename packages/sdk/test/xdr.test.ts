@@ -147,6 +147,29 @@ describe('scValToHexOrNull', () => {
       'cd'.repeat(32),
     );
   });
+
+  it('rejects numeric ScVals instead of coercing them to hex', () => {
+    expect(() => scValToHexOrNull(nativeToScVal(7n, { type: 'u64' }), 'root')).toThrow(
+      SplitStreamError,
+    );
+    expect(() => scValToHexOrNull(nativeToScVal(7n, { type: 'u64' }), 'root')).toThrow(
+      /numeric values are never coerced to hex/,
+    );
+    expect(() => scValToHexOrNull(nativeToScVal(1n, { type: 'i128' }), 'root')).toThrow(
+      SplitStreamError,
+    );
+    expect(() => scValToHexOrNull(nativeToScVal(1, { type: 'u32' }), 'root')).toThrow(
+      /numeric values are never coerced to hex/,
+    );
+  });
+
+  it('never turns a bigint root into a 32-character hex string', () => {
+    // Regression for #51: a bigint used to be padded to 16 bytes, which looked
+    // like a valid root even though the contract returned an integer.
+    expect(() =>
+      scValToHexOrNull(nativeToScVal(2n ** 63n, { type: 'u64' }), 'root'),
+    ).toThrow(/expected to be bytes/);
+  });
 });
 
 describe('findContractErrorCode', () => {

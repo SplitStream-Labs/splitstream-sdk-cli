@@ -11,10 +11,21 @@ import {
   nativeToScVal,
   rpc,
   xdr,
+  type FeeBumpTransaction,
+  type Transaction,
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
+import {
+  SplitStreamClient,
+  SplitStreamError,
+  U64_MAX,
+  buildClaimProof,
+  bytesToHex,
+  merkleLeaf,
+  parseManifest,
+  type SplitStreamClientOptions,
+} from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 
@@ -70,6 +81,16 @@ function client(
     ...extra,
     server: fakeServer(stub),
   });
+}
+
+/** Arguments of the single contract invocation in a transaction. */
+function invocationArgs(tx: Transaction): readonly xdr.ScVal[] {
+  const operation = tx.operations[0];
+  if (operation?.type !== 'invokeHostFunction') throw new Error('expected an invokeHostFunction operation');
+  if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('expected a hostFunctionTypeInvokeContract invocation');
+  }
+  return operation.func.invokeContract.args ?? [];
 }
 
 function simulationSuccess(retval: xdr.ScVal): rpc.Api.SimulateTransactionResponse {
@@ -373,6 +394,46 @@ describe('read methods', () => {
     await expect(subject.hasClaimed(3, CONTRIBUTOR)).resolves.toBe(true);
   });
 
+  it('keeps a cycle id above Number.MAX_SAFE_INTEGER exact when reading', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    let captured: Transaction | FeeBumpTransaction | undefined;
+    const subject = client({
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(cycleInfoScVal());
+      },
+    });
+
+    const info = await subject.getCycleInfo(large);
+    expect(info?.cycleId).toBe(large);
+    expect(invocationArgs(captured as Transaction)[0]).toMatchObject({ type: 'scvU64', u64: large });
+
+    await expect(subject.getCycleRoot(large)).resolves.toBe('07'.repeat(32));
+
+    const claimed = client({
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(nativeToScVal(true, { type: 'bool' }));
+      },
+    });
+    await expect(claimed.hasClaimed(large, CONTRIBUTOR)).resolves.toBe(true);
+    expect(invocationArgs(captured as Transaction)[0]).toMatchObject({ type: 'scvU64', u64: large });
+  });
+
+  it('rejects unsafe or out-of-range cycle ids before hitting the network', async () => {
+    const simulate = vi.fn();
+    const subject = client({ simulateTransaction: simulate });
+    const unsafe = Number.MAX_SAFE_INTEGER + 2;
+
+    await expect(subject.getCycleInfo(unsafe)).rejects.toThrow(/safe integer/);
+    await expect(subject.getCycleRoot(unsafe)).rejects.toThrow(/safe integer/);
+    await expect(subject.hasClaimed(unsafe, CONTRIBUTOR)).rejects.toThrow(/safe integer/);
+    await expect(subject.buildClaimTx(CONTRIBUTOR, unsafe, 1n, [])).rejects.toThrow(/safe integer/);
+    await expect(subject.getCycleInfo(U64_MAX + 1n)).rejects.toThrow(/unsigned 64-bit integer/);
+    await expect(subject.getCycleInfo(-1)).rejects.toThrow(SplitStreamError);
+    expect(simulate).not.toHaveBeenCalled();
+  });
+
   it('returns null when no vesting schedule exists', async () => {
     const subject = client({
       simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
@@ -492,6 +553,22 @@ describe('buildClaimTx', () => {
     expect(decoded).toBeDefined();
   });
 
+  it('encodes a bigint cycle id above Number.MAX_SAFE_INTEGER exactly', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    let captured: Transaction | FeeBumpTransaction | undefined;
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '42'),
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(xdr.ScVal.scvVoid());
+      },
+    });
+
+    await subject.buildClaimTx(CONTRIBUTOR, large, 1_000n, ['00'.repeat(32)]);
+
+    expect(invocationArgs(captured as Transaction)[1]).toMatchObject({ type: 'scvU64', u64: large });
+  });
+
   it('builds distinct withdraw and claim_vested transactions', async () => {
     const subject = client({
       getAccount: async () => new Account(CONTRIBUTOR, '7'),
@@ -520,6 +597,40 @@ describe('buildClaimTx', () => {
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, -1n, ['00'.repeat(32)])).rejects.toThrow(
       /must not be negative/,
     );
+  });
+
+  it('builds a one-entry manifest claim end to end with an empty proof vector', async () => {
+    const amount = 1_000n;
+    const manifest = parseManifest({
+      cycleId: 3,
+      generatedAt: '2026-09-01T00:00:00.000Z',
+      poolAmount: amount.toString(),
+      totalIssuesClosed: 1,
+      dustRemainder: '0',
+      merkleRoot: bytesToHex(merkleLeaf(CONTRIBUTOR, amount)),
+      entries: [
+        { github: 'ada', stellar: CONTRIBUTOR, issuesClosed: 1, amount: amount.toString() },
+      ],
+    });
+    const claim = buildClaimProof(manifest, CONTRIBUTOR);
+    expect(claim.proof).toEqual([]);
+    expect(claim.rootMatches).toBe(true);
+
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '7'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, claim.amount, claim.proof);
+
+    const operation = tx.operations[0];
+    if (operation?.type !== 'invokeHostFunction') throw new Error('unexpected operation type');
+    if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('unexpected host function type');
+    }
+    expect(operation.func.invokeContract.functionName.toString()).toBe('credit_claim');
+    const proofArg = operation.func.invokeContract.args?.[3];
+    if (proofArg?.type !== 'scvVec') throw new Error('unexpected proof argument type');
+    expect(proofArg.vec ?? []).toHaveLength(0);
   });
 
   it('reports an unfunded source account clearly', async () => {
