@@ -47,6 +47,21 @@ export interface Signer {
 /** Default Ledger derivation path for Stellar (SLIP-0044 coin type 148). */
 export const DEFAULT_LEDGER_PATH = "44'/148'/0'";
 
+/** Validates a Ledger/Stellar derivation path before it reaches the device. */
+export function parseDerivationPath(value: string): string {
+  const path = value.trim();
+  const components = path.split('/');
+  if (
+    components.length < 3 ||
+    components.some((component) => !/^(?:0|[1-9][0-9]*)'$/.test(component))
+  ) {
+    throw new SplitStreamError(
+      `--derivation-path must contain at least three apostrophe-hardened components, received "${value}"`,
+    );
+  }
+  return path;
+}
+
 /** Ledger packages are optional; nothing is required to run on testnet. */
 const LEDGER_TRANSPORT_PACKAGE = '@ledgerhq/hw-transport-node-hid';
 const LEDGER_APP_PACKAGE = '@ledgerhq/hw-app-str';
@@ -297,12 +312,16 @@ export async function resolveSigner(options: {
   expectedAddress: string;
   devSecretKey?: string;
   networkPassphrase: string;
+  derivationPath?: string;
   select: () => Promise<WalletKind>;
 }): Promise<Signer> {
   const kind = options.kind ?? (await options.select());
 
   if (kind === 'hardware') {
-    return createHardwareSigner(options.expectedAddress);
+    return createHardwareSigner(
+      options.expectedAddress,
+      options.derivationPath ?? DEFAULT_LEDGER_PATH,
+    );
   }
 
   if (!options.devSecretKey) {

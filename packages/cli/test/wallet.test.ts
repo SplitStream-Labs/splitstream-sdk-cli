@@ -13,6 +13,7 @@ import {
   DEFAULT_LEDGER_PATH,
   createHardwareSigner,
   createLocalSigner,
+  parseDerivationPath,
   readLedgerPublicKey,
   resolveSigner,
   type LedgerApp,
@@ -31,6 +32,17 @@ function unsignedTransaction(source: string = ADDRESS_A) {
     .setTimeout(30)
     .build();
 }
+
+describe('parseDerivationPath', () => {
+  it('accepts hardened Stellar Ledger paths', () => {
+    expect(parseDerivationPath("44'/148'/1'")).toBe("44'/148'/1'");
+  });
+
+  it('rejects malformed paths', () => {
+    expect(() => parseDerivationPath('44/148/0')).toThrow(/apostrophe-hardened components/);
+    expect(() => parseDerivationPath("44'/148'")).toThrow(/at least three/);
+  });
+});
 
 describe('createLocalSigner', () => {
   it('exposes the address and labels itself insecure', async () => {
