@@ -24,8 +24,6 @@ export interface CliConfig {
   networkPassphrase?: string;
   vaultContractId?: string;
   tokenContractId?: string;
-  /** Testnet-only signing key. Env var only - never accepted from a file or flag. */
-  devSecretKey?: string;
   githubToken?: string;
   /** Path of the config file that was loaded, when one was. */
   configPath?: string;
@@ -99,10 +97,24 @@ function localConfigPath(): string {
   return join(process.cwd(), 'splitstream.config.json');
 }
 
+function nonEmptyPath(value: string | undefined): string | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  return value;
+}
+
 function readConfigFile(explicitPath: string | undefined): { values: ConfigFile; path?: string } {
-  const candidates = explicitPath ? [explicitPath] : [process.env.SPLITSTREAM_CONFIG, localConfigPath(), defaultConfigPath()];
+  const explicit = nonEmptyPath(explicitPath);
+  const fromEnvironment = nonEmptyPath(process.env.SPLITSTREAM_CONFIG);
+  const requiredPath = explicit ?? fromEnvironment;
+  const candidates = requiredPath ? [requiredPath] : [localConfigPath(), defaultConfigPath()];
   for (const candidate of candidates) {
-    if (!candidate || !existsSync(candidate)) continue;
+    if (!existsSync(candidate)) {
+      if (requiredPath) {
+        const source = explicit ? 'configPath' : 'SPLITSTREAM_CONFIG';
+        throw new ConfigError(`${source} points to a config file that does not exist: ${candidate}`);
+      }
+      continue;
+    }
 
     let parsed: unknown;
     try {
@@ -184,16 +196,18 @@ export function loadConfig(overrides: CliConfigOverrides = {}): CliConfig {
   );
   if (tokenContractId) config.tokenContractId = tokenContractId;
 
-  // The dev key is deliberately env-only: see SECURITY.md.
-  const devSecretKey = firstDefined(process.env.SPLITSTREAM_DEV_SECRET_KEY);
-  if (devSecretKey) config.devSecretKey = devSecretKey;
-
   const githubToken = firstDefined(process.env.GITHUB_TOKEN, fileValue(values, 'githubToken'));
   if (githubToken) config.githubToken = githubToken;
 
   if (path) config.configPath = path;
 
   return config;
+}
+
+/** Loads the testnet signing key only for claim/signing flows. Env-var only. */
+export function loadDevSecretKey(): string | undefined {
+  loadDotenv({ quiet: true });
+  return firstDefined(process.env.SPLITSTREAM_DEV_SECRET_KEY);
 }
 
 /**

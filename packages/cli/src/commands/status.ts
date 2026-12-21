@@ -4,6 +4,7 @@ import {
   formatTokenAmount,
   formatTokenAmountWithSeparators,
   isClaimWindowOpen,
+  isValidStellarAddress,
   truncateAddress,
   type CycleInfo,
   type Manifest,
@@ -191,6 +192,10 @@ export async function collectStatus(
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
 ): Promise<StatusResult> {
+  if (flags.contributor !== undefined && !isValidStellarAddress(flags.contributor)) {
+    throw new Error(`Invalid Stellar address for --contributor: "${flags.contributor}"`);
+  }
+
   const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
     await Promise.all([
       client.getTokenDecimals(),
@@ -459,7 +464,7 @@ export function printStatus(result: StatusResult): void {
   } else if (result.manifestError !== null) {
     process.stdout.write(
       warn(
-        `the manifest was found but could not be parsed, so only chain state is shown: ${result.manifestError}`,
+        `the manifest could not be read or parsed, so only chain state is shown: ${result.manifestError}`,
       ) + '\n',
     );
   } else {
