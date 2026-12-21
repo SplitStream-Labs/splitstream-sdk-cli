@@ -46,13 +46,18 @@ function fakeServer(stub: ServerStub): rpc.Server {
   return stub as unknown as rpc.Server;
 }
 
-function client(stub: ServerStub, extra: Partial<TestConfig> = {}): SplitStreamClient {
+type ClientOverrides = Partial<TestConfig> & {
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+};
+
+function client(stub: ServerStub, extra: ClientOverrides = {}): SplitStreamClient {
   return new SplitStreamClient({
     ...CONFIG,
-    ...extra,
     server: fakeServer(stub),
     pollIntervalMs: 1,
     pollTimeoutMs: 500,
+    ...extra,
   });
 }
 
@@ -531,6 +536,98 @@ describe('submitSigned', () => {
     });
     await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(/rejected the transaction/);
   });
+
+  it('exhausts TRY_AGAIN_LATER retries with pollIntervalMs delays, then reports the last hash', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
+        async () =>
+          ({
+            status: 'TRY_AGAIN_LATER',
+            hash: HASH,
+            latestLedger: 1,
+          }) as rpc.Api.SendTransactionResponse,
+      );
+      const subject = client(
+        { sendTransaction },
+        { pollIntervalMs: 1_500, pollTimeoutMs: 10_000 },
+      );
+
+      const outcome = subject.submitSigned(ENVELOPE).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendTransaction).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(sendTransaction).toHaveBeenCalledTimes(3);
+
+      // No fourth attempt and no extra delay after the final rejection.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sendTransaction).toHaveBeenCalledTimes(3);
+      expect(await outcome).toMatchObject({
+        name: 'SplitStreamError',
+        message: expect.stringContaining('TRY_AGAIN_LATER after 3 attempts'),
+        details: `hash=${HASH}`,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wraps a thrown transport error from sendTransaction and does not retry it', async () => {
+    const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:8000');
+    });
+    const subject = client({ sendTransaction });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toMatchObject({
+      name: 'SplitStreamError',
+      message: 'submitting the signed transaction: connect ECONNREFUSED 127.0.0.1:8000',
+      details: 'connect ECONNREFUSED 127.0.0.1:8000',
+    });
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['DUPLICATE', 'PENDING'] as const)(
+    'accepts a %s send status without retrying and polls until final',
+    async (status) => {
+      vi.useFakeTimers();
+      try {
+        const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
+          async () =>
+            ({ status, hash: HASH, latestLedger: 1 }) as rpc.Api.SendTransactionResponse,
+        );
+        const getTransaction = vi
+          .fn<rpc.Server['getTransaction']>()
+          .mockResolvedValueOnce({ status: rpc.Api.GetTransactionStatus.NOT_FOUND } as never)
+          .mockResolvedValueOnce({ status: rpc.Api.GetTransactionStatus.SUCCESS } as never);
+        const subject = client(
+          { sendTransaction, getTransaction },
+          { pollIntervalMs: 1_000, pollTimeoutMs: 5_000 },
+        );
+
+        const result = subject.submitSigned(ENVELOPE);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        expect(getTransaction).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(result).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        expect(getTransaction).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('gives up instead of hanging when a transaction never lands', async () => {
     const subject = client({
