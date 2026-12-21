@@ -1,7 +1,5 @@
 import { SplitStreamError, hexToBytes, truncateAddress } from '@splitstream/sdk';
-import { Keypair, StrKey, Transaction, xdr } from '@stellar/stellar-sdk';
-
-import { isMainnet } from './config.js';
+import { Keypair, Networks, StrKey, Transaction, xdr } from '@stellar/stellar-sdk';
 
 /**
  * Signing.
@@ -62,9 +60,27 @@ const LEDGER_TRANSPORT_PACKAGE = '@ledgerhq/hw-transport-node-hid';
 const LEDGER_APP_PACKAGE = '@ledgerhq/hw-app-str';
 
 /**
+ * Networks where the plaintext local dev keypair is permitted.
+ *
+ * Only well-known Stellar test and local development networks are allowlisted:
+ * - TESTNET / FUTURENET: public Stellar test networks with no real funds.
+ * - SANDBOX / STANDALONE: local ephemeral nodes used for development and CI.
+ *
+ * Everything else (including PUBLIC mainnet and custom/unrecognized passphrases)
+ * is rejected by default so a production-like or private network cannot
+ * accidentally be signed with a plaintext local key.
+ */
+const ALLOWED_LOCAL_SIGNER_NETWORKS: ReadonlySet<string> = new Set([
+  Networks.TESTNET,
+  Networks.FUTURENET,
+  Networks.SANDBOX,
+  Networks.STANDALONE,
+]);
+
+/**
  * Creates a signer backed by a locally stored keypair.
  *
- * @throws {SplitStreamError} on a mainnet passphrase - this path is testnet-only
+ * @throws {SplitStreamError} on any network not in the test/local allowlist
  */
 export function createLocalSigner(secretKey: string, networkPassphrase: string): Signer {
   const seed = secretKey.trim();
@@ -74,11 +90,12 @@ export function createLocalSigner(secretKey: string, networkPassphrase: string):
     );
   }
 
-  if (isMainnet(networkPassphrase)) {
+  if (!ALLOWED_LOCAL_SIGNER_NETWORKS.has(networkPassphrase.trim())) {
     throw new SplitStreamError(
-      'refusing to sign a mainnet transaction with the local testnet keypair. ' +
-        'The local key store is testnet-only by design; sign mainnet transactions with a hardware wallet ' +
-        'instead: splitstream claim --cycle <id> --wallet hardware',
+      'refusing to sign for a non-test network with the local testnet keypair. ' +
+        'The local key store is allowlisted for known test/local networks only (TESTNET, FUTURENET, SANDBOX, STANDALONE); ' +
+        'sign mainnet or custom network transactions with a hardware wallet instead: ' +
+        'splitstream claim --cycle <id> --wallet hardware',
     );
   }
 
