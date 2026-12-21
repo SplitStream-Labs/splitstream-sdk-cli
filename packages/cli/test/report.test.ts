@@ -6,7 +6,7 @@ import { truncateAddress, type SplitStreamClient } from '@splitstream/sdk';
 import { Networks } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { mapWithConcurrency } from '../src/commands/report.js';
+import { mapWithConcurrency, runReport } from '../src/commands/report.js';
 import {
   DEFAULT_REPORT_PATH,
   generateReport,
@@ -14,8 +14,6 @@ import {
   writeReport,
   type ReportEntry,
 } from '../src/report.js';
-import { mapWithConcurrency, runReport } from '../src/commands/report.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
 import {
   ADDRESS_A,
   ADDRESS_B,

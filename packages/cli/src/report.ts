@@ -200,7 +200,6 @@ export function generateReport(input: ReportInput): string {
 export function describeRootStatus(
   input: Pick<ReportInput, 'manifest' | 'cycleInfo' | 'cycleInfoError'>,
 ): RootStatus {
-): { summary: string; warning: string | null } {
   // The manifest's published root is only a claim about its rows. Recompute it
   // from the rows so a hand-edited entry cannot hide behind an unchanged root.
   const tamper = describeRowsVersusRoot(input.manifest);
@@ -259,11 +258,12 @@ export function describeRootStatus(
  * root the manifest publishes. Returns `null` when they agree (or when the
  * manifest has no rows to hash, which has no meaningful root).
  */
-function describeRowsVersusRoot(manifest: Manifest): { summary: string; warning: string } | null {
+function describeRowsVersusRoot(manifest: Manifest): RootStatus | null {
   if (manifest.entries.length === 0) return null;
   const recomputed = computeManifestRoot(manifest);
   if (recomputed === manifest.merkleRoot) return null;
   return {
+    kind: 'mismatch',
     summary: 'MISMATCH - manifest rows do not hash to the manifest root',
     warning:
       `the rows in this manifest hash to \`${recomputed}\` but it publishes root ` +

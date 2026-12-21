@@ -3,7 +3,6 @@ import type { Command } from 'commander';
 
 import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
-import { parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
 import {
@@ -14,8 +13,6 @@ import {
   writeReport,
   type ReportEntry,
   type ReportSummary,
-  writeReport,
-  type ReportEntry,
 } from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
@@ -69,17 +66,8 @@ function parseCycleId(value: string | undefined): CycleId {
 
 export async function runReport(
   flags: ReportFlags,
-): Promise<{ path: string | null; content: string; summary: ReportSummary }> {
-/** Test seam: an already-constructed client, so no Soroban RPC is dialled. */
-export interface ReportDependencies {
-  client?: SplitStreamClient;
-  return parseCycleIdArg(value);
-}
-
-export async function runReport(
-  flags: ReportFlags,
   deps: ReportDependencies = {},
-): Promise<{ path: string | null; content: string }> {
+): Promise<{ path: string | null; content: string; summary: ReportSummary }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
     ...(flags.configPath ? { configPath: flags.configPath } : {}),
@@ -134,7 +122,6 @@ export async function runReport(
   });
   process.stdout.write(note(`Root check: ${rootStatus.summary}.\n`));
   if (rootStatus.kind === 'mismatch' || rootStatus.kind === 'unposted') {
-  if (rootStatus.summary.startsWith('MISMATCH')) {
     process.stdout.write(
       warn(
         'the manifest does not match the vault; the report records this mismatch and the numbers ' +

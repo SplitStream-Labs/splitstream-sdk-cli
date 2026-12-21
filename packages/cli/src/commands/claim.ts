@@ -467,16 +467,14 @@ async function executeClaim(
     );
   }
 
-  const walletKind = requestedWallet ?? (await promptWalletKind('local'));
+  const walletKind =
+    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
   plan.walletKind = walletKind;
-  process.stdout.write(note(`Signing method: ${walletKind}\n`));
+  log(note(`Signing method: ${walletKind}\n`));
   if (flags.dryRun === true) {
     log(note('\nDry run complete; no wallet or transaction was touched.\n'));
     return;
   }
-
-  const walletKind =
-    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
 
   const proceed =
     flags.yes === true ||
