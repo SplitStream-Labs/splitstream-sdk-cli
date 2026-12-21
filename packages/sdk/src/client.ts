@@ -63,6 +63,10 @@ export interface SplitStreamClientOptions {
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
   pollTimeoutMs?: number;
+  /**
+   * Stellar account (`G...`) used as the source for read-only simulations.
+   * Defaults to the all-zero account. `build*` transactions are unaffected.
+   */
   simulationSource?: string;
 }
 
@@ -111,6 +115,18 @@ function requireRpcUrl(value: string | undefined): string {
     throw new SplitStreamError(`rpcUrl must use http or https, received "${trimmed}"`);
   }
   return trimmed;
+}
+
+function requireSimulationSource(value: string | undefined): string {
+  if (value === undefined) {
+    return StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+  }
+  if (typeof value !== 'string' || !StrKey.isValidEd25519PublicKey(value)) {
+    throw new SplitStreamError(
+      `simulationSource must be a valid Stellar account (G...), received "${String(value)}"`,
+    );
+  }
+  return value;
 }
 
 function requirePositiveMs(value: number | undefined, fallback: number, name: string): number {
@@ -170,7 +186,7 @@ export class SplitStreamClient {
         `pollTimeoutMs (${this.pollTimeoutMs}) must be greater than or equal to pollIntervalMs (${this.pollIntervalMs})`,
       );
     }
-    this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+    this.simulationSource = requireSimulationSource(options.simulationSource);
   }
 
   // ---------------------------------------------------------------- reads
