@@ -36,6 +36,8 @@ const client = new SplitStreamClient({
 | `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `transactionTimeoutSecs` | no | Transaction validity window (seconds) passed to `TransactionBuilder.setTimeout`; must be a positive integer; default `30` |
+| `verifyNetwork` | no | Verify `networkPassphrase` against the RPC server's `getNetwork()` before the first chain call; default `true` |
 | `submitRetryAttempts` | no | Submission attempts, including the first; default `3` |
 | `submitRetryBaseDelayMs` | no | Base delay for the bounded exponential backoff; default `500` |
 | `submitRetryMaxDelayMs` | no | Upper bound on any single retry delay; default `8000` |
@@ -80,10 +82,12 @@ funded account.
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
+| `getTokenSymbol()` | Symbol read from the token contract (e.g. `USDC`) |
 | `getReserveBalance()` | The vault's total token balance, including liabilities |
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above liabilities — the most `execute_sweep` can move |
+| `verifyNetwork()` | Queries `getNetwork()` and throws if the RPC passphrase differs from `networkPassphrase` |
 
 `CycleInfo` mirrors the on-chain record: `root`, `totalAmount`, `postedAt`,
 `claimsStarted`, `replaced` and the derived `claimsOpenAt` (`postedAt +
@@ -188,7 +192,7 @@ The manifest's shape, the payout rule and the Merkle leaf/tree format are all
 owned by [splitstream-actions] — see its
 [Manifest reference][actions-manifest]. This package parses that format and
 reconstructs those proofs; it does not define them. `isValidStellarAddress`,
-`isValidContractId`, `parseVesting` and `findManifestEntry` are exported
+`isValidContractId`, `isValidRpcUrl`, `parseVesting` and `findManifestEntry` are exported
 alongside the types (`Manifest`, `ManifestEntry`, `RawManifest`, `VestingInfo`,
 `CycleInfo`), plus `parseCycleInfo`, `isClaimWindowOpen` and
 `CLAIM_CHALLENGE_WINDOW_SECS`.
@@ -272,7 +276,7 @@ that are not 16 bytes.
 
 The XDR helpers keep the rest of the package out of the XDR classes:
 `addressToScVal`, `u32ToScVal`, `u64ToScVal`, `i128ToScVal`, `bytesToScVal`, `proofToScVal`,
-`scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToHexOrNull`,
+`scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToString`, `scValToHexOrNull`,
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` accepts an empty proof
 (single-leaf tree) and rejects a sibling hash that is not a full 32 bytes
 locally, rather than letting the contract reject it.

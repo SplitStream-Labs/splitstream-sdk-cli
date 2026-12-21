@@ -13,6 +13,7 @@ import {
   scValToBool,
   scValToHexOrNull,
   scValToNativeValue,
+  scValToString,
   u32ToScVal,
   u64ToScVal,
 } from '../src/index.js';
@@ -135,6 +136,22 @@ describe('integer encoding', () => {
   it('decodes booleans and rejects mismatched types', () => {
     expect(scValToBool(nativeToScVal(true, { type: 'bool' }), 'test')).toBe(true);
     expect(() => scValToBool(nativeToScVal(1n, { type: 'i128' }), 'test')).toThrow(SplitStreamError);
+  });
+
+  it('decodes strings, symbols, and UTF-8 bytes and rejects empty or invalid values', () => {
+    expect(scValToString(nativeToScVal('USDC', { type: 'string' }), 'symbol')).toBe('USDC');
+    expect(scValToString(xdr.ScVal.scvSymbol('XLM'), 'symbol')).toBe('XLM');
+    expect(scValToString(bytesToScVal(new TextEncoder().encode(' SPLIT ')), 'symbol')).toBe('SPLIT');
+
+    expect(() => scValToString(nativeToScVal('   ', { type: 'string' }), 'symbol')).toThrow(
+      /empty string/,
+    );
+    expect(() => scValToString(bytesToScVal(new Uint8Array([0xff, 0xfe])), 'symbol')).toThrow(
+      /valid UTF-8/,
+    );
+    expect(() => scValToString(nativeToScVal(7, { type: 'u32' }), 'symbol')).toThrow(
+      /expected to be a string or bytes/,
+    );
   });
 });
 

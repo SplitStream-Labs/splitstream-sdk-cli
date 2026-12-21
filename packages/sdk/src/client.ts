@@ -11,6 +11,7 @@ import {
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
 import {
+  isValidRpcUrl,
   normalizeCycleId,
   parseCycleInfo,
   parseVesting,
@@ -27,6 +28,7 @@ import {
   scValToBigInt,
   scValToBool,
   scValToNativeValue,
+  scValToString,
   u64ToScVal,
   xdr,
 } from './xdr.js';
@@ -45,10 +47,11 @@ export const VAULT_METHODS = {
   claimVested: 'claim_vested',
 } as const;
 
-/** SEP-41 token entrypoint names used by the status command. */
+/** SEP-41 token entrypoint names used by the status and report commands. */
 export const TOKEN_METHODS = {
   balance: 'balance',
   decimals: 'decimals',
+  symbol: 'symbol',
 } as const;
 
 /** Options for {@link SplitStreamClient}. Network identity is never defaulted. */
@@ -72,6 +75,14 @@ export interface SplitStreamClientOptions {
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
   pollTimeoutMs?: number;
+  /** Transaction validity window in seconds for built transactions. Default 30s. */
+  transactionTimeoutSecs?: number;
+  /**
+   * Verify `networkPassphrase` against the RPC server's `getNetwork()` before
+   * the first chain call. Default `true`. Set to `false` for tests or custom
+   * endpoints that do not expose `getNetwork()`.
+   */
+  verifyNetwork?: boolean;
   /** Submission attempts, including the first. Default 3. */
   submitRetryAttempts?: number;
   /** Base delay for the bounded exponential backoff between retries. Default 500ms. */
@@ -98,6 +109,7 @@ export interface SubmittedTransaction {
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
+const DEFAULT_TRANSACTION_TIMEOUT_SECS = 30;
 const MAX_TIMER_MS = 2_147_483_647;
 const DEFAULT_SUBMIT_RETRY_ATTEMPTS = 3;
 const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = 500;
@@ -203,14 +215,10 @@ function requireContractId(value: string | undefined, name: string): string {
 
 function requireRpcUrl(value: string | undefined): string {
   const trimmed = requireNonEmpty(value, 'rpcUrl');
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new SplitStreamError(`rpcUrl must be an absolute http(s) URL, received "${trimmed}"`);
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new SplitStreamError(`rpcUrl must use http or https, received "${trimmed}"`);
+  if (!isValidRpcUrl(trimmed)) {
+    throw new SplitStreamError(
+      `rpcUrl must be an absolute http or https URL, received "${trimmed}"`,
+    );
   }
   return trimmed;
 }
@@ -230,6 +238,16 @@ function requirePollMs(value: unknown, name: string, fallback: number): number {
   return value;
 }
 
+function requireTransactionTimeoutSecs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_TRANSACTION_TIMEOUT_SECS;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new SplitStreamError(
+      `transactionTimeoutSecs must be a positive integer, received ${String(value)}`,
+    );
+  }
+  return value;
+}
+
 function requirePositiveInteger(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
@@ -242,7 +260,6 @@ function clampUnitInterval(value: number): number {
   if (!Number.isFinite(value)) return RETRY_JITTER_FLOOR;
   return Math.min(1, Math.max(0, value));
 }
-
 /**
  * Typed client for the deployed splitstream-core vault.
  *
@@ -256,6 +273,7 @@ export class SplitStreamClient {
   readonly networkPassphrase: string;
   readonly vaultContractId: string;
   readonly tokenContractId: string;
+  readonly transactionTimeoutSecs: number;
 
   readonly server: rpc.Server;
 
@@ -263,6 +281,8 @@ export class SplitStreamClient {
   private readonly token: Contract;
   private readonly pollIntervalMs: number;
   private readonly pollTimeoutMs: number;
+  private readonly shouldVerifyNetwork: boolean;
+  private networkVerified: Promise<void> | null = null;
   private readonly submitRetryAttempts: number;
   private readonly submitRetryBaseDelayMs: number;
   private readonly submitRetryMaxDelayMs: number;
@@ -298,6 +318,8 @@ export class SplitStreamClient {
         `pollTimeoutMs (${this.pollTimeoutMs}) must be greater than or equal to pollIntervalMs (${this.pollIntervalMs})`,
       );
     }
+    this.transactionTimeoutSecs = requireTransactionTimeoutSecs(options.transactionTimeoutSecs);
+    this.shouldVerifyNetwork = options.verifyNetwork ?? true;
     this.submitRetryAttempts = requirePositiveInteger(
       options.submitRetryAttempts,
       DEFAULT_SUBMIT_RETRY_ATTEMPTS,
@@ -323,6 +345,54 @@ export class SplitStreamClient {
     this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
   }
 
+  // ------------------------------------------------------------- preflight
+
+  /**
+   * Queries `getNetwork()` on the configured RPC endpoint and asserts that its
+   * network passphrase matches `this.networkPassphrase`.
+   *
+   * @throws {SplitStreamError} if the RPC call fails or the passphrases differ
+   */
+  async verifyNetwork(): Promise<void> {
+    let network: rpc.Api.GetNetworkResponse;
+    try {
+      network = await this.server.getNetwork();
+    } catch (error) {
+      throw toSplitStreamError(error, `verifying RPC network passphrase at ${this.rpcUrl}`);
+    }
+
+    const remotePassphrase =
+      typeof network?.passphrase === 'string' ? network.passphrase.trim() : '';
+    if (remotePassphrase === '') {
+      throw new SplitStreamError(
+        `RPC endpoint ${this.rpcUrl} did not report a network passphrase from getNetwork()`,
+      );
+    }
+
+    if (remotePassphrase !== this.networkPassphrase) {
+      throw new SplitStreamError(
+        `network passphrase mismatch: configured "${this.networkPassphrase}", ` +
+          `but RPC endpoint ${this.rpcUrl} reported "${remotePassphrase}". ` +
+          'Check SPLITSTREAM_NETWORK_PASSPHRASE and SPLITSTREAM_RPC_URL ' +
+          '(or skip this check with verifyNetwork: false / --skip-network-check).',
+      );
+    }
+  }
+
+  private ensureNetworkVerified(): Promise<void> {
+    if (!this.shouldVerifyNetwork) return Promise.resolve();
+    if (!this.networkVerified) {
+      const check = this.verifyNetwork().catch((error: unknown) => {
+        if (this.networkVerified === check) {
+          this.networkVerified = null;
+        }
+        throw error;
+      });
+      this.networkVerified = check;
+    }
+    return this.networkVerified;
+  }
+
   // ---------------------------------------------------------------- reads
 
   /**
@@ -335,13 +405,15 @@ export class SplitStreamClient {
     params: readonly xdr.ScVal[],
     what: string,
   ): Promise<xdr.ScVal> {
+    await this.ensureNetworkVerified();
+
     const source = new Account(this.simulationSource, '0');
     const raw = new TransactionBuilder(source, {
       fee: BASE_FEE,
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(contract.call(method, ...params))
-      .setTimeout(30)
+      .setTimeout(this.transactionTimeoutSecs)
       .build();
 
     let simulation: rpc.Api.SimulateTransactionResponse;
@@ -442,6 +514,17 @@ export class SplitStreamClient {
     return Number(decimals);
   }
 
+  /** Symbol of the payout token (e.g. `USDC`), read from the token contract. */
+  async getTokenSymbol(): Promise<string> {
+    const retval = await this.simulateRead(
+      this.token,
+      TOKEN_METHODS.symbol,
+      [],
+      'token symbol',
+    );
+    return scValToString(retval, 'token.symbol');
+  }
+
   /**
    * The vault's own token balance. This is the total on hand, not free funds:
    * it includes balances already credited to contributors and unvested
@@ -502,6 +585,8 @@ export class SplitStreamClient {
     params: readonly xdr.ScVal[],
     what: string,
   ): Promise<Transaction> {
+    await this.ensureNetworkVerified();
+
     let account: Account;
     try {
       account = await this.server.getAccount(source);
@@ -517,7 +602,7 @@ export class SplitStreamClient {
       networkPassphrase: this.networkPassphrase,
     })
       .addOperation(this.vault.call(method, ...params))
-      .setTimeout(30)
+      .setTimeout(this.transactionTimeoutSecs)
       .build();
 
     let simulation: rpc.Api.SimulateTransactionResponse;
@@ -601,6 +686,8 @@ export class SplitStreamClient {
         details: detail,
       });
     }
+
+    await this.ensureNetworkVerified();
 
     const sent = await this.sendWithRetry(transaction);
     const hash = sent.hash;

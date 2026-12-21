@@ -52,6 +52,8 @@ const { hash, status } = await client.submitSigned(signedXdr);
 | `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while awaiting a submission; default `2000`; must be finite and in `(0, 2147483647]` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000`; must be finite and in `(0, 2147483647]` |
+| `transactionTimeoutSecs` | no | Transaction validity window in seconds for built transactions; positive integer, default `30` |
+| `verifyNetwork` | no | Verify `networkPassphrase` against RPC `getNetwork()` before the first chain call; default `true` |
 
 `serverOptions` uses the installed Stellar SDK's `rpc.Server.Options` type. It
 supports custom request headers, a per-request timeout in milliseconds, and
@@ -87,10 +89,12 @@ Reads are read-only simulations. They need no funded account.
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
+| `getTokenSymbol()` | Symbol read from the token contract (e.g. `USDC`) |
 | `getReserveBalance()` | The vault's total token balance, including credited and vesting liabilities |
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above both liabilities — the most a sweep can move |
+| `verifyNetwork()` | Queries `getNetwork()` and throws if the RPC passphrase differs from `networkPassphrase` |
 
 Cycle ids are `u64` on-chain and the client accepts `number | bigint`, encoding them as `u64`. Use a `bigint` for an id above `Number.MAX_SAFE_INTEGER`; `parseManifest` returns a `bigint` for such ids. A posted root enters a 24-hour challenge window before claims open; check `isClaimWindowOpen(info)` before submitting, or let the contract reject the claim with `ClaimsNotYetOpen`.
 
