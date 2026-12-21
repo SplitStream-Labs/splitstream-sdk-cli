@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SplitStreamClient,
   SplitStreamError,
+  TOKEN_METHODS,
   U64_MAX,
   buildClaimProof,
   bytesToHex,
@@ -47,6 +48,7 @@ const CONFIG: TestConfig = {
 
 /** Minimal fake of the parts of `rpc.Server` the client touches. */
 type ServerStub = {
+  getNetwork?: rpc.Server['getNetwork'];
   simulateTransaction?: rpc.Server['simulateTransaction'];
   getAccount?: rpc.Server['getAccount'];
   sendTransaction?: rpc.Server['sendTransaction'];
@@ -61,12 +63,20 @@ function client(
   stub: ServerStub,
   extra: Partial<Omit<SplitStreamClientOptions, 'server'>> = {},
 ): SplitStreamClient {
+  const networkPassphrase = extra.networkPassphrase ?? CONFIG.networkPassphrase;
+  const serverStub: ServerStub = {
+    getNetwork: async () => ({
+      passphrase: networkPassphrase,
+      protocolVersion: '22',
+    }),
+    ...stub,
+  };
   return new SplitStreamClient({
     ...CONFIG,
     pollIntervalMs: 1,
     pollTimeoutMs: 500,
     ...extra,
-    server: fakeServer(stub),
+    server: fakeServer(serverStub),
   });
 }
 
@@ -327,6 +337,16 @@ describe('SplitStreamClient constructor', () => {
     ).not.toThrow();
   });
 
+  it('defaults transactionTimeoutSecs to 30 and rejects invalid values', () => {
+    expect(client({}).transactionTimeoutSecs).toBe(30);
+    expect(client({}, { transactionTimeoutSecs: 120 }).transactionTimeoutSecs).toBe(120);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(SplitStreamError);
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(/transactionTimeoutSecs/);
+    }
+  });
+
   it('rejects non-positive, non-finite and out-of-range pollIntervalMs', () => {
     const invalid = [
       0,
@@ -533,6 +553,42 @@ describe('read methods', () => {
     await expect(subject2.getReserveBalance()).resolves.toBe(reserve);
   });
 
+  it('reads token symbol from string and bytes responses and surfaces errors', async () => {
+    expect(TOKEN_METHODS.symbol).toBe('symbol');
+
+    const calledMethods: string[] = [];
+    const subjectStr = client({
+      simulateTransaction: async (tx) => {
+        const operation = tx.operations[0];
+        if (
+          operation?.type === 'invokeHostFunction' &&
+          operation.func.type === 'hostFunctionTypeInvokeContract'
+        ) {
+          calledMethods.push(operation.func.invokeContract.functionName.toString());
+        }
+        return simulationSuccess(nativeToScVal('USDC', { type: 'string' }));
+      },
+    });
+    await expect(subjectStr.getTokenSymbol()).resolves.toBe('USDC');
+    expect(calledMethods).toEqual(['symbol']);
+
+    const subjectBytes = client({
+      simulateTransaction: async () =>
+        simulationSuccess(xdr.ScVal.scvBytes(new TextEncoder().encode('SPLIT'))),
+    });
+    await expect(subjectBytes.getTokenSymbol()).resolves.toBe('SPLIT');
+
+    const subjectErr = client({
+      simulateTransaction: async () => simulationError('HostError: missing symbol'),
+    });
+    await expect(subjectErr.getTokenSymbol()).rejects.toThrow(SplitStreamError);
+
+    const subjectBad = client({
+      simulateTransaction: async () => simulationSuccess(nativeToScVal(42, { type: 'u32' })),
+    });
+    await expect(subjectBad.getTokenSymbol()).rejects.toThrow(/string or bytes/);
+  });
+
   it('reads the vault liability ledger and free funds', async () => {
     const methods: string[] = [];
     const subject = client({
@@ -636,6 +692,35 @@ describe('buildClaimTx', () => {
 
     expect(await methodOf(await subject.buildWithdrawTx(CONTRIBUTOR))).toBe('withdraw');
     expect(await methodOf(await subject.buildClaimVestedTx(CONTRIBUTOR))).toBe('claim_vested');
+  });
+
+  it('applies configured transactionTimeoutSecs to built and simulated transactions', async () => {
+    vi.useFakeTimers();
+    const fixedMs = 1_700_000_000_000;
+    const fixedSecs = Math.floor(fixedMs / 1000);
+    vi.setSystemTime(fixedMs);
+    try {
+      const simulatedTimeBounds: Array<string | undefined> = [];
+      const subject = client(
+        {
+          getAccount: async () => new Account(CONTRIBUTOR, '7'),
+          simulateTransaction: async (tx) => {
+            simulatedTimeBounds.push('timeBounds' in tx ? tx.timeBounds?.maxTime : undefined);
+            return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+          },
+        },
+        { transactionTimeoutSecs: 120 },
+      );
+
+      await subject.getBalance(CONTRIBUTOR);
+      const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, 1_000n, ['00'.repeat(32)]);
+
+      const expectedMaxTime = String(fixedSecs + 120);
+      expect(simulatedTimeBounds).toEqual([expectedMaxTime, expectedMaxTime]);
+      expect(tx.timeBounds?.maxTime).toBe(expectedMaxTime);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('accepts an empty proof for a single-leaf claim and rejects a negative amount', async () => {
@@ -865,6 +950,101 @@ describe('submitSigned', () => {
   it('rejects an envelope that is not a valid transaction', async () => {
     const subject = client({});
     await expect(subject.submitSigned('not-xdr')).rejects.toThrow(/could not decode/);
+  });
+});
+
+describe('network passphrase verification', () => {
+  it('checks getNetwork once and caches across concurrent and sequential calls', async () => {
+    const getNetwork = vi.fn(async () => ({
+      passphrase: Networks.TESTNET,
+      protocolVersion: '22',
+    }));
+    const simulateTransaction = vi.fn(async () =>
+      simulationSuccess(nativeToScVal(100n, { type: 'i128' })),
+    );
+    const getAccount = vi.fn(async () => new Account(CONTRIBUTOR, '1'));
+
+    const subject = client({ getNetwork, simulateTransaction, getAccount });
+
+    await Promise.all([subject.getBalance(CONTRIBUTOR), subject.getReserveBalance()]);
+    await subject.buildWithdrawTx(CONTRIBUTOR);
+
+    expect(getNetwork).toHaveBeenCalledTimes(1);
+    expect(simulateTransaction).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails before simulateTransaction or getAccount when RPC passphrase differs', async () => {
+    const simulateTransaction = vi.fn();
+    const getAccount = vi.fn();
+    const subject = client({
+      getNetwork: async () => ({
+        passphrase: Networks.PUBLIC,
+        protocolVersion: '22',
+      }),
+      simulateTransaction,
+      getAccount,
+    });
+
+    await expect(subject.getBalance(CONTRIBUTOR)).rejects.toThrow(SplitStreamError);
+    await expect(subject.getBalance(CONTRIBUTOR)).rejects.toThrow(
+      new RegExp(`${Networks.TESTNET}.*${Networks.PUBLIC}`),
+    );
+    await expect(subject.buildWithdrawTx(CONTRIBUTOR)).rejects.toThrow(/network passphrase mismatch/);
+
+    expect(simulateTransaction).not.toHaveBeenCalled();
+    expect(getAccount).not.toHaveBeenCalled();
+  });
+
+  it('fails before sendTransaction when submitSigned encounters a passphrase mismatch', async () => {
+    const sendTransaction = vi.fn();
+    const subject = client({
+      getNetwork: async () => ({
+        passphrase: Networks.PUBLIC,
+        protocolVersion: '22',
+      }),
+      sendTransaction,
+    });
+
+    await expect(subject.submitSigned(signedEnvelopeXdr())).rejects.toThrow(
+      /network passphrase mismatch/,
+    );
+    expect(sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('surfaces getNetwork failures and retries on subsequent calls', async () => {
+    const getNetwork = vi
+      .fn<rpc.Server['getNetwork']>()
+      .mockRejectedValueOnce(new Error('RPC unreachable'))
+      .mockResolvedValueOnce({ passphrase: Networks.TESTNET, protocolVersion: '22' });
+    const subject = client({
+      getNetwork,
+      simulateTransaction: async () => simulationSuccess(nativeToScVal(7, { type: 'u32' })),
+    });
+
+    await expect(subject.getTokenDecimals()).rejects.toThrow(/verifying RPC network passphrase/);
+    await expect(subject.getTokenDecimals()).resolves.toBe(7);
+    expect(getNetwork).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an empty passphrase from getNetwork', async () => {
+    const subject = client({
+      getNetwork: async () => ({ passphrase: '', protocolVersion: '22' }),
+    });
+    await expect(subject.verifyNetwork()).rejects.toThrow(/did not report a network passphrase/);
+  });
+
+  it('skips getNetwork when verifyNetwork is false', async () => {
+    const getNetwork = vi.fn();
+    const subject = client(
+      {
+        getNetwork,
+        simulateTransaction: async () => simulationSuccess(nativeToScVal(7, { type: 'u32' })),
+      },
+      { verifyNetwork: false },
+    );
+
+    await expect(subject.getTokenDecimals()).resolves.toBe(7);
+    expect(getNetwork).not.toHaveBeenCalled();
   });
 });
 
