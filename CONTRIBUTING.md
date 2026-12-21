@@ -45,9 +45,11 @@ Requires **Node.js >= 20** (CI uses the version in `.nvmrc`).
 
 ```bash
 npm install
-npm run build       # builds the SDK, then the CLI
-npm run typecheck   # type-checks both workspaces without emitting
-npm test            # runs both workspaces' vitest suites
+npm run build          # builds the SDK, then the CLI
+npm run typecheck      # type-checks both workspaces without emitting
+npm test               # runs both workspaces' vitest suites
+npm run test:coverage  # runs tests with v8 coverage and enforces thresholds
+npm run pack:check     # verifies npm pack --dry-run tarball contents after build
 npm run check:packages # rebuilds, packs, and smoke-tests both tarballs
 # Live Testnet smoke test (off by default; free reads only, nothing is signed)
 SPLITSTREAM_TESTNET_E2E=1 npm test -w @splitstream/sdk
@@ -89,3 +91,16 @@ needs npm registry access and `tar`; it does not publish anything.
 The manifest written by `splitstream-actions` is the source of truth. See the
 README's "Cycles and manifests" section for the exact shape. Do not add fields
 (no `version`, no `tokenDecimals`) without changing the writer first.
+
+## Releasing
+
+Releases are automated via `.github/workflows/release.yml` when a version tag (`v*`) is pushed (or via manual `workflow_dispatch`):
+
+1. Bump the package version(s) and update the changelog.
+2. Commit and push a matching `v<version>` tag.
+3. The workflow runs `npm ci`, `npm run typecheck`, `npm test`, and `npm run build`, verifies the tag matches `packages/sdk/package.json`, and publishes `@splitstream/sdk` with `--provenance` using `NPM_TOKEN`.
+
+## Package Manager & Node.js
+
+- Root `package.json` pins `packageManager` (`npm@10.9.2`) for Corepack consistency (`corepack enable`).
+- Minimum supported Node.js version is `>=20` (`engines.node`); CI runs on Node.js 24.

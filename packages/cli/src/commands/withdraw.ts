@@ -1,7 +1,7 @@
 import { SplitStreamClient, formatTokenAmount, isValidStellarAddress } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
-import { explorerTxUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
+import { explorerTxUrl, loadConfig, loadDevSecretKey, networkLabel, requireChainConfig } from '../config.js';
 import { heading, note, renderTable } from '../output.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
 import { createLocalSigner, readLedgerPublicKey, resolveSigner } from '../wallet.js';
@@ -36,6 +36,7 @@ export async function runWithdraw(
     ...(flags.token ? { tokenContractId: flags.token } : {}),
   });
   const chain = requireChainConfig(config);
+  const devSecretKey = loadDevSecretKey();
   if (flags.wallet !== undefined && flags.wallet !== 'local' && flags.wallet !== 'hardware') {
     throw new Error('--wallet must be "local" or "hardware"');
   }
@@ -50,10 +51,10 @@ export async function runWithdraw(
     if (walletKind === 'hardware') {
       contributor = await readLedgerPublicKey();
     } else {
-      if (!config.devSecretKey) {
+      if (!devSecretKey) {
         throw new Error('set SPLITSTREAM_DEV_SECRET_KEY (testnet only), or use --wallet hardware');
       }
-      contributor = await createLocalSigner(config.devSecretKey, chain.networkPassphrase).getPublicKey();
+      contributor = await createLocalSigner(devSecretKey, chain.networkPassphrase).getPublicKey();
     }
   }
 
@@ -80,7 +81,7 @@ export async function runWithdraw(
   const signer = await resolveSigner({
     kind: walletKind,
     expectedAddress: contributor,
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     select: () => selectWallet('local'),
   });

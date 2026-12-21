@@ -97,7 +97,7 @@ describe('runWithdraw', () => {
   it('keeps local mainnet signing blocked before a transaction is built', async () => {
     const client = fakeClient();
     await expect(runWithdraw({ ...flags, contributor: ADDRESS_A, networkPassphrase: Networks.PUBLIC }, { client }))
-      .rejects.toThrow(/refusing to sign a mainnet/);
+      .rejects.toThrow(/refusing to sign for a non-test network/);
     expect(client.buildWithdrawTx).not.toHaveBeenCalled();
     expect(client.submitSigned).not.toHaveBeenCalled();
   });
