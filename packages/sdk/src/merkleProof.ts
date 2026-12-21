@@ -270,8 +270,8 @@ export function merkleProofForLeaf(tree: MerkleTree, leaf: Uint8Array): Uint8Arr
  * Uses the same sorted-pair fold as the contract's `verify_proof`. The leaf,
  * every sibling and the root must each decode to exactly
  * {@link MERKLE_HASH_BYTES} bytes, as the contract's `BytesN<32>` arguments
- * do: `hashPair` would happily hash a sibling of any length, so without this
- * check a malformed proof could verify here and then fail on-chain.
+ * do: a malformed proof must fail here rather than only on-chain. Each input is
+ * validated individually so the error names the offending position.
  *
  * @param proof - sibling hashes, lowercase hex
  * @param leaf - leaf hash, lowercase hex

@@ -97,7 +97,46 @@ export interface SubmittedTransaction {
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_POLL_TIMEOUT_MS = 60_000;
 const MAX_TIMER_MS = 2_147_483_647;
-const SUBMIT_RETRY_ATTEMPTS = 3;
+const DEFAULT_SUBMIT_RETRY_ATTEMPTS = 3;
+const DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS = 500;
+const DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS = 8_000;
+/** Jittered delays stay within 50%-100% of the exponential step. */
+const RETRY_JITTER_FLOOR = 0.5;
+
+const RETRYABLE_TRANSPORT_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'ENETRESET',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const NON_RETRYABLE_TRANSPORT_CODES = new Set([
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'ERR_INVALID_ARG_TYPE',
+  'ERR_INVALID_URL',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+]);
+
+const RETRYABLE_TRANSPORT_NAMES = new Set(['FetchError', 'NetworkError', 'TimeoutError']);
+
+const RETRYABLE_TRANSPORT_PATTERN =
+  /fetch failed|network (?:error|failure|request failed|is down)|socket hang up|connection (?:reset|refused|closed|terminated|error|failed)|econnreset|econnrefused|etimedout|eai_again|enotfound|epipe|timeout|timed out|temporar(?:il)?y unavailable|service unavailable|bad gateway|gateway time-?out|too many requests/i;
+
+const NON_RETRYABLE_TRANSPORT_PATTERN =
+  /decode|deserializ|malform|invalid|validation|unauthori[sz]ed|forbidden|not found|certificate|signature/i;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -258,15 +297,15 @@ export class SplitStreamClient {
       DEFAULT_SUBMIT_RETRY_ATTEMPTS,
       'submitRetryAttempts',
     );
-    this.submitRetryBaseDelayMs = requirePositiveMs(
+    this.submitRetryBaseDelayMs = requirePollMs(
       options.submitRetryBaseDelayMs,
-      DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS,
       'submitRetryBaseDelayMs',
+      DEFAULT_SUBMIT_RETRY_BASE_DELAY_MS,
     );
-    this.submitRetryMaxDelayMs = requirePositiveMs(
+    this.submitRetryMaxDelayMs = requirePollMs(
       options.submitRetryMaxDelayMs,
-      DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS,
       'submitRetryMaxDelayMs',
+      DEFAULT_SUBMIT_RETRY_MAX_DELAY_MS,
     );
     if (this.submitRetryMaxDelayMs < this.submitRetryBaseDelayMs) {
       throw new SplitStreamError(

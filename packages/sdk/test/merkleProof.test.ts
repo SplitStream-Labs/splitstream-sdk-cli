@@ -365,11 +365,16 @@ describe('verifyMerkleProof hash lengths', () => {
   });
 
   it('rejects a short sibling even when the hashes would line up', () => {
-    // hashPair hashes any length, so a root built over a 31-byte sibling is
-    // self-consistent. The contract only takes BytesN<32>, so this must not pass.
+    // Build the malformed root directly: hashPair now rejects non-32-byte
+    // inputs, so model the old self-consistent (but invalid) root with the same
+    // sorted-pair SHA-256 fold.
     const leaf = Buffer.from(merkleLeaf(ADDRESS_A, AMOUNT_A));
     const sibling = Buffer.from(short, 'hex');
-    const root = Buffer.from(hashPair(leaf, sibling)).toString('hex');
+    const sorted =
+      Buffer.compare(leaf, sibling) <= 0
+        ? Buffer.concat([leaf, sibling])
+        : Buffer.concat([sibling, leaf]);
+    const root = createHash('sha256').update(sorted).digest('hex');
     expect(() => verifyMerkleProof([short], leaf.toString('hex'), root)).toThrow(SplitStreamError);
   });
 

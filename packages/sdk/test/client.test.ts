@@ -333,6 +333,29 @@ describe('SplitStreamClient constructor', () => {
     ).not.toThrow();
     expect(() => new SplitStreamClient({ ...CONFIG, server: fakeServer({}) })).not.toThrow();
   });
+
+  it('validates retry options and rejects an inverted delay range', () => {
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3' as unknown as number]) {
+      expect(() => client({}, { submitRetryAttempts: value })).toThrow(/submitRetryAttempts/);
+    }
+    for (const value of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      2_147_483_648,
+      '100' as unknown as number,
+    ]) {
+      expect(() => client({}, { submitRetryBaseDelayMs: value })).toThrow(/submitRetryBaseDelayMs/);
+      expect(() => client({}, { submitRetryMaxDelayMs: value })).toThrow(/submitRetryMaxDelayMs/);
+    }
+    expect(() =>
+      client({}, { submitRetryBaseDelayMs: 1_000, submitRetryMaxDelayMs: 500 }),
+    ).toThrow(/greater than or equal/);
+    expect(() =>
+      client({}, { submitRetryAttempts: 1, submitRetryBaseDelayMs: 1, submitRetryMaxDelayMs: 2 }),
+    ).not.toThrow();
+  });
 });
 
 describe('read methods', () => {
@@ -693,7 +716,7 @@ describe('submitSigned', () => {
     await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(/rejected the transaction/);
   });
 
-  it('exhausts TRY_AGAIN_LATER retries with pollIntervalMs delays, then reports the last hash', async () => {
+  it('exhausts TRY_AGAIN_LATER retries with bounded delays, then reports the last hash', async () => {
     vi.useFakeTimers();
     try {
       const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
@@ -706,7 +729,11 @@ describe('submitSigned', () => {
       );
       const subject = client(
         { sendTransaction },
-        { pollIntervalMs: 1_500, pollTimeoutMs: 10_000 },
+        {
+          submitRetryBaseDelayMs: 1_500,
+          submitRetryMaxDelayMs: 1_500,
+          random: () => 1,
+        },
       );
 
       const outcome = subject.submitSigned(ENVELOPE).then(
@@ -738,18 +765,18 @@ describe('submitSigned', () => {
     }
   });
 
-  it('wraps a thrown transport error from sendTransaction and does not retry it', async () => {
+  it('retries a thrown transport error and reports it after exhausting attempts', async () => {
     const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(async () => {
       throw new Error('connect ECONNREFUSED 127.0.0.1:8000');
     });
-    const subject = client({ sendTransaction });
+    const subject = client({ sendTransaction }, { sleep: async () => {} });
 
     await expect(subject.submitSigned(ENVELOPE)).rejects.toMatchObject({
       name: 'SplitStreamError',
       message: 'submitting the signed transaction: connect ECONNREFUSED 127.0.0.1:8000',
       details: 'connect ECONNREFUSED 127.0.0.1:8000',
     });
-    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(sendTransaction).toHaveBeenCalledTimes(3);
   });
 
   it.each(['DUPLICATE', 'PENDING'] as const)(
