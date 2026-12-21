@@ -39,6 +39,9 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check version sync (SDK, CLI, CHANGELOG)
+        run: npm run version:check
+
       - name: Build
         run: npm run build
 

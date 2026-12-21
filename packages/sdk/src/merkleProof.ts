@@ -9,7 +9,7 @@ import {
   hexToBytes,
 } from './bytes.js';
 import { SplitStreamError } from './errors.js';
-import { findManifestEntry, type Manifest, type ManifestEntry } from './types.js';
+import { findManifestEntry, type CycleId, type Manifest, type ManifestEntry } from './types.js';
 
 /**
  * Client-side Merkle reconstruction for `credit_claim` proofs.
@@ -73,7 +73,7 @@ export interface MerkleTree {
 
 /** Everything the CLI needs to sign a `credit_claim` for one contributor. */
 export interface ClaimProof {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Address whose leaf this proof is for. */
   readonly contributor: string;
   readonly github: string;
@@ -143,8 +143,19 @@ export function merkleLeaf(stellar: string, amount: bigint): Uint8Array {
 
 /** Hashes two child nodes, sorting the pair so the tree is order-independent. */
 export function hashPair(a: Uint8Array, b: Uint8Array): Uint8Array {
+  assertHashPairInput(a, 'hashPair first argument');
+  assertHashPairInput(b, 'hashPair second argument');
   const [left, right] = compareBytes(a, b) <= 0 ? [a, b] : [b, a];
   return sha256(concatBytes(left, right));
+}
+
+function assertHashPairInput(value: unknown, what: string): asserts value is Uint8Array {
+  if (!(value instanceof Uint8Array)) {
+    throw new SplitStreamError(`${what} must be a Uint8Array of ${MERKLE_HASH_BYTES} bytes`);
+  }
+  if (value.length !== MERKLE_HASH_BYTES) {
+    throw new SplitStreamError(`${what} must be ${MERKLE_HASH_BYTES} bytes, received ${value.length}`);
+  }
 }
 
 function assertHashSize(value: Uint8Array, what: string): void {
@@ -259,8 +270,8 @@ export function merkleProofForLeaf(tree: MerkleTree, leaf: Uint8Array): Uint8Arr
  * Uses the same sorted-pair fold as the contract's `verify_proof`. The leaf,
  * every sibling and the root must each decode to exactly
  * {@link MERKLE_HASH_BYTES} bytes, as the contract's `BytesN<32>` arguments
- * do: `hashPair` would happily hash a sibling of any length, so without this
- * check a malformed proof could verify here and then fail on-chain.
+ * do: a malformed proof must fail here rather than only on-chain. Each input is
+ * validated individually so the error names the offending position.
  *
  * @param proof - sibling hashes, lowercase hex
  * @param leaf - leaf hash, lowercase hex

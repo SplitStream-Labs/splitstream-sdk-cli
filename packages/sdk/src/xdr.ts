@@ -2,6 +2,7 @@ import { nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 
 import { MERKLE_HASH_BYTES, bytesToHex, hexToBytes } from './bytes.js';
 import { SplitStreamError } from './errors.js';
+import { normalizeCycleId } from './types.js';
 
 /**
  * Conversions between native JavaScript values and Soroban `ScVal`s.
@@ -29,14 +30,7 @@ export function u32ToScVal(value: number): xdr.ScVal {
  * encoding them as u32 produces a type mismatch at simulation time.
  */
 export function u64ToScVal(value: number | bigint): xdr.ScVal {
-  if (typeof value === 'number' && !Number.isSafeInteger(value)) {
-    throw new SplitStreamError(`expected a u64, received a non-safe integer ${value}`);
-  }
-  const normalized = typeof value === 'bigint' ? value : BigInt(value);
-  if (normalized < 0n || normalized > 0xffffffffffffffffn) {
-    throw new SplitStreamError(`expected a u64, received ${normalized.toString()}`);
-  }
-  return nativeToScVal(normalized, { type: 'u64' });
+  return nativeToScVal(normalizeCycleId(value, 'u64'), { type: 'u64' });
 }
 
 /** Encodes an `i128` argument. Token amounts are always bigint. */
@@ -51,8 +45,9 @@ export function bytesToScVal(value: Uint8Array): xdr.ScVal {
 
 /**
  * Encodes a Merkle proof as the `Vec<Bytes>` the contract's `credit_claim`
- * expects. Each element must be a full 32-byte sibling hash - a truncated
- * proof is rejected here rather than on-chain.
+ * expects. An empty proof is valid for a single-leaf cycle (the leaf is its own
+ * root). Each element must be a full 32-byte sibling hash - a truncated proof
+ * is rejected here rather than on-chain.
  */
 export function proofToScVal(proof: readonly string[]): xdr.ScVal {
   const elements = proof.map((element, index) => {
@@ -101,7 +96,13 @@ export function scValToBool(value: xdr.ScVal, what: string): boolean {
   return native;
 }
 
-/** Decodes an `Option<Bytes>`/`Bytes`/`String` root into lowercase hex, or null. */
+/**
+ * Decodes an `Option<Bytes>`/`Bytes`/`String` root into lowercase hex, or null.
+ *
+ * Numeric values are rejected rather than coerced: a `u64`/`u32`/`i128`
+ * response has no meaningful byte representation, and rendering one as a
+ * 32-character hex string would look like a valid root while being meaningless.
+ */
 export function scValToHexOrNull(value: xdr.ScVal, what: string): string | null {
   const native = nativeOrThrow(value, what);
   if (native === null || native === undefined) return null;
@@ -114,18 +115,13 @@ export function scValToHexOrNull(value: xdr.ScVal, what: string): string | null 
     }
     return bytesToHex(new TextEncoder().encode(trimmed));
   }
-  if (typeof native === 'bigint') return bytesToHex(i128ToHexPadded(native));
-  throw new SplitStreamError(`${what} was expected to be bytes but the contract returned ${typeof native}`);
-}
-
-function i128ToHexPadded(value: bigint): Uint8Array {
-  const out = new Uint8Array(16);
-  let remaining = value < 0n ? value + (1n << 128n) : value;
-  for (let i = 15; i >= 0; i -= 1) {
-    out[i] = Number(remaining & 0xffn);
-    remaining >>= 8n;
+  if (typeof native === 'bigint' || typeof native === 'number') {
+    throw new SplitStreamError(
+      `${what} was expected to be bytes but the contract returned a ${typeof native} (${String(native)}); ` +
+        'numeric values are never coerced to hex',
+    );
   }
-  return out;
+  throw new SplitStreamError(`${what} was expected to be bytes but the contract returned ${typeof native}`);
 }
 
 /** Decodes the `Option`-shaped value the vault returns for a missing root. */

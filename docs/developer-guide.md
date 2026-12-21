@@ -15,6 +15,8 @@ npm run typecheck      # type-checks both workspaces without emitting
 npm test               # runs both workspaces' vitest suites
 npm run test:coverage  # runs tests with v8 coverage reports and threshold checks
 npm run pack:check     # verifies npm pack --dry-run tarball contents after build
+npm run version:check  # checks SDK, CLI and latest CHANGELOG heading agree
+npm run audit:check    # fails on unallowlisted high/critical dependency advisories
 ```
 
 This is an npm workspace with two packages, so the root scripts fan out to each

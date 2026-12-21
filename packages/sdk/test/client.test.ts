@@ -11,10 +11,21 @@ import {
   nativeToScVal,
   rpc,
   xdr,
+  type FeeBumpTransaction,
+  type Transaction,
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
-import { SplitStreamClient, SplitStreamError, type SplitStreamClientOptions } from '../src/index.js';
+import {
+  SplitStreamClient,
+  SplitStreamError,
+  U64_MAX,
+  buildClaimProof,
+  bytesToHex,
+  merkleLeaf,
+  parseManifest,
+  type SplitStreamClientOptions,
+} from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
@@ -57,6 +68,16 @@ function client(
     ...extra,
     server: fakeServer(stub),
   });
+}
+
+/** Arguments of the single contract invocation in a transaction. */
+function invocationArgs(tx: Transaction): readonly xdr.ScVal[] {
+  const operation = tx.operations[0];
+  if (operation?.type !== 'invokeHostFunction') throw new Error('expected an invokeHostFunction operation');
+  if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('expected a hostFunctionTypeInvokeContract invocation');
+  }
+  return operation.func.invokeContract.args ?? [];
 }
 
 function simulationSuccess(retval: xdr.ScVal): rpc.Api.SimulateTransactionResponse {
@@ -126,6 +147,46 @@ function simulationError(error: string): rpc.Api.SimulateTransactionResponse {
 }
 
 describe('SplitStreamClient constructor', () => {
+  it('passes supported RPC server options to the constructed server', () => {
+    const serverOptions = {
+      headers: { Authorization: 'Bearer test-token', 'X-Request-Id': 'splitstream-test' },
+      timeout: 12_500,
+      allowHttp: true,
+    } satisfies rpc.Server.Options;
+
+    const subject = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'http://localhost:8000/soroban/rpc',
+      serverOptions,
+    });
+
+    expect(subject.server).toBeInstanceOf(rpc.Server);
+    expect(subject.server.serverURL.protocol).toBe('http:');
+    expect(subject.server.httpClient.defaults.headers).toMatchObject(serverOptions.headers);
+    expect(subject.server.httpClient.defaults.timeout).toBe(serverOptions.timeout);
+  });
+
+  it('constructs the default RPC server with only the URL when serverOptions is omitted', () => {
+    const subject = new SplitStreamClient(CONFIG);
+
+    expect(subject.server).toBeInstanceOf(rpc.Server);
+    expect(subject.server.serverURL.href).toBe(`${CONFIG.rpcUrl}/`);
+    expect(subject.server.httpClient.defaults.timeout).toBeUndefined();
+    expect(subject.server.httpClient.defaults.headers).not.toHaveProperty('Authorization');
+  });
+
+  it('keeps an injected server and does not construct another RPC server', () => {
+    const injectedServer = fakeServer({});
+    const subject = new SplitStreamClient({
+      ...CONFIG,
+      rpcUrl: 'http://localhost:8000/soroban/rpc',
+      server: injectedServer,
+      serverOptions: { allowHttp: false },
+    });
+
+    expect(subject.server).toBe(injectedServer);
+  });
+
   it('accepts valid http and https rpcUrl values and trims surrounding whitespace', () => {
     const httpClient = new SplitStreamClient({
       ...CONFIG,
@@ -312,6 +373,29 @@ describe('SplitStreamClient constructor', () => {
     ).not.toThrow();
     expect(() => new SplitStreamClient({ ...CONFIG, server: fakeServer({}) })).not.toThrow();
   });
+
+  it('validates retry options and rejects an inverted delay range', () => {
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '3' as unknown as number]) {
+      expect(() => client({}, { submitRetryAttempts: value })).toThrow(/submitRetryAttempts/);
+    }
+    for (const value of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      2_147_483_648,
+      '100' as unknown as number,
+    ]) {
+      expect(() => client({}, { submitRetryBaseDelayMs: value })).toThrow(/submitRetryBaseDelayMs/);
+      expect(() => client({}, { submitRetryMaxDelayMs: value })).toThrow(/submitRetryMaxDelayMs/);
+    }
+    expect(() =>
+      client({}, { submitRetryBaseDelayMs: 1_000, submitRetryMaxDelayMs: 500 }),
+    ).toThrow(/greater than or equal/);
+    expect(() =>
+      client({}, { submitRetryAttempts: 1, submitRetryBaseDelayMs: 1, submitRetryMaxDelayMs: 2 }),
+    ).not.toThrow();
+  });
 });
 
 describe('read methods', () => {
@@ -358,6 +442,46 @@ describe('read methods', () => {
       simulateTransaction: async () => simulationSuccess(nativeToScVal(true, { type: 'bool' })),
     });
     await expect(subject.hasClaimed(3, CONTRIBUTOR)).resolves.toBe(true);
+  });
+
+  it('keeps a cycle id above Number.MAX_SAFE_INTEGER exact when reading', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    let captured: Transaction | FeeBumpTransaction | undefined;
+    const subject = client({
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(cycleInfoScVal());
+      },
+    });
+
+    const info = await subject.getCycleInfo(large);
+    expect(info?.cycleId).toBe(large);
+    expect(invocationArgs(captured as Transaction)[0]).toMatchObject({ type: 'scvU64', u64: large });
+
+    await expect(subject.getCycleRoot(large)).resolves.toBe('07'.repeat(32));
+
+    const claimed = client({
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(nativeToScVal(true, { type: 'bool' }));
+      },
+    });
+    await expect(claimed.hasClaimed(large, CONTRIBUTOR)).resolves.toBe(true);
+    expect(invocationArgs(captured as Transaction)[0]).toMatchObject({ type: 'scvU64', u64: large });
+  });
+
+  it('rejects unsafe or out-of-range cycle ids before hitting the network', async () => {
+    const simulate = vi.fn();
+    const subject = client({ simulateTransaction: simulate });
+    const unsafe = Number.MAX_SAFE_INTEGER + 2;
+
+    await expect(subject.getCycleInfo(unsafe)).rejects.toThrow(/safe integer/);
+    await expect(subject.getCycleRoot(unsafe)).rejects.toThrow(/safe integer/);
+    await expect(subject.hasClaimed(unsafe, CONTRIBUTOR)).rejects.toThrow(/safe integer/);
+    await expect(subject.buildClaimTx(CONTRIBUTOR, unsafe, 1n, [])).rejects.toThrow(/safe integer/);
+    await expect(subject.getCycleInfo(U64_MAX + 1n)).rejects.toThrow(/unsigned 64-bit integer/);
+    await expect(subject.getCycleInfo(-1)).rejects.toThrow(SplitStreamError);
+    expect(simulate).not.toHaveBeenCalled();
   });
 
   it('returns null when no vesting schedule exists', async () => {
@@ -479,6 +603,22 @@ describe('buildClaimTx', () => {
     expect(decoded).toBeDefined();
   });
 
+  it('encodes a bigint cycle id above Number.MAX_SAFE_INTEGER exactly', async () => {
+    const large = 18_446_744_073_709_551_615n;
+    let captured: Transaction | FeeBumpTransaction | undefined;
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '42'),
+      simulateTransaction: async (tx) => {
+        captured = tx;
+        return simulationSuccess(xdr.ScVal.scvVoid());
+      },
+    });
+
+    await subject.buildClaimTx(CONTRIBUTOR, large, 1_000n, ['00'.repeat(32)]);
+
+    expect(invocationArgs(captured as Transaction)[1]).toMatchObject({ type: 'scvU64', u64: large });
+  });
+
   it('builds distinct withdraw and claim_vested transactions', async () => {
     const subject = client({
       getAccount: async () => new Account(CONTRIBUTOR, '7'),
@@ -507,6 +647,40 @@ describe('buildClaimTx', () => {
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, -1n, ['00'.repeat(32)])).rejects.toThrow(
       /must not be negative/,
     );
+  });
+
+  it('builds a one-entry manifest claim end to end with an empty proof vector', async () => {
+    const amount = 1_000n;
+    const manifest = parseManifest({
+      cycleId: 3,
+      generatedAt: '2026-09-01T00:00:00.000Z',
+      poolAmount: amount.toString(),
+      totalIssuesClosed: 1,
+      dustRemainder: '0',
+      merkleRoot: bytesToHex(merkleLeaf(CONTRIBUTOR, amount)),
+      entries: [
+        { github: 'ada', stellar: CONTRIBUTOR, issuesClosed: 1, amount: amount.toString() },
+      ],
+    });
+    const claim = buildClaimProof(manifest, CONTRIBUTOR);
+    expect(claim.proof).toEqual([]);
+    expect(claim.rootMatches).toBe(true);
+
+    const subject = client({
+      getAccount: async () => new Account(CONTRIBUTOR, '7'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, claim.amount, claim.proof);
+
+    const operation = tx.operations[0];
+    if (operation?.type !== 'invokeHostFunction') throw new Error('unexpected operation type');
+    if (operation.func.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('unexpected host function type');
+    }
+    expect(operation.func.invokeContract.functionName.toString()).toBe('credit_claim');
+    const proofArg = operation.func.invokeContract.args?.[3];
+    if (proofArg?.type !== 'scvVec') throw new Error('unexpected proof argument type');
+    expect(proofArg.vec ?? []).toHaveLength(0);
   });
 
   it('reports an unfunded source account clearly', async () => {
@@ -582,6 +756,102 @@ describe('submitSigned', () => {
     await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(/rejected the transaction/);
   });
 
+  it('exhausts TRY_AGAIN_LATER retries with bounded delays, then reports the last hash', async () => {
+    vi.useFakeTimers();
+    try {
+      const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
+        async () =>
+          ({
+            status: 'TRY_AGAIN_LATER',
+            hash: HASH,
+            latestLedger: 1,
+          }) as rpc.Api.SendTransactionResponse,
+      );
+      const subject = client(
+        { sendTransaction },
+        {
+          submitRetryBaseDelayMs: 1_500,
+          submitRetryMaxDelayMs: 1_500,
+          random: () => 1,
+        },
+      );
+
+      const outcome = subject.submitSigned(ENVELOPE).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(sendTransaction).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendTransaction).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(sendTransaction).toHaveBeenCalledTimes(3);
+
+      // No fourth attempt and no extra delay after the final rejection.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sendTransaction).toHaveBeenCalledTimes(3);
+      expect(await outcome).toMatchObject({
+        name: 'SplitStreamError',
+        message: expect.stringContaining('TRY_AGAIN_LATER after 3 attempts'),
+        details: `hash=${HASH}`,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a thrown transport error and reports it after exhausting attempts', async () => {
+    const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:8000');
+    });
+    const subject = client({ sendTransaction }, { sleep: async () => {} });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toMatchObject({
+      name: 'SplitStreamError',
+      message: 'submitting the signed transaction: connect ECONNREFUSED 127.0.0.1:8000',
+      details: 'connect ECONNREFUSED 127.0.0.1:8000',
+    });
+    expect(sendTransaction).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['DUPLICATE', 'PENDING'] as const)(
+    'accepts a %s send status without retrying and polls until final',
+    async (status) => {
+      vi.useFakeTimers();
+      try {
+        const sendTransaction = vi.fn<rpc.Server['sendTransaction']>(
+          async () =>
+            ({ status, hash: HASH, latestLedger: 1 }) as rpc.Api.SendTransactionResponse,
+        );
+        const getTransaction = vi
+          .fn<rpc.Server['getTransaction']>()
+          .mockResolvedValueOnce({ status: rpc.Api.GetTransactionStatus.NOT_FOUND } as never)
+          .mockResolvedValueOnce({ status: rpc.Api.GetTransactionStatus.SUCCESS } as never);
+        const subject = client(
+          { sendTransaction, getTransaction },
+          { pollIntervalMs: 1_000, pollTimeoutMs: 5_000 },
+        );
+
+        const result = subject.submitSigned(ENVELOPE);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        expect(getTransaction).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(result).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        expect(getTransaction).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('gives up instead of hanging when a transaction never lands', async () => {
     const subject = client({
       sendTransaction: async () =>
@@ -595,5 +865,321 @@ describe('submitSigned', () => {
   it('rejects an envelope that is not a valid transaction', async () => {
     const subject = client({});
     await expect(subject.submitSigned('not-xdr')).rejects.toThrow(/could not decode/);
+  });
+});
+
+describe('sendWithRetry', () => {
+  const HASH = 'ab'.repeat(32);
+  const ENVELOPE = signedEnvelopeXdr();
+
+  function successResponse(): rpc.Api.SendTransactionResponse {
+    return { status: 'PENDING', hash: HASH, latestLedger: 1 } as rpc.Api.SendTransactionResponse;
+  }
+
+  function retryLaterResponse(): rpc.Api.SendTransactionResponse {
+    return {
+      status: 'TRY_AGAIN_LATER',
+      hash: HASH,
+      latestLedger: 1,
+    } as rpc.Api.SendTransactionResponse;
+  }
+
+  function networkError(message = 'socket hang up', code = 'ECONNRESET'): Error {
+    return Object.assign(new Error(message), { code });
+  }
+
+  function finalSuccess(): rpc.Server['getTransaction'] {
+    return vi
+      .fn<rpc.Server['getTransaction']>()
+      .mockResolvedValue({ status: rpc.Api.GetTransactionStatus.SUCCESS } as never);
+  }
+
+  function recordingSleep(): {
+    sleep: (ms: number) => Promise<void>;
+    delays: number[];
+  } {
+    const delays: number[] = [];
+    return {
+      delays,
+      sleep: async (ms: number) => {
+        delays.push(ms);
+      },
+    };
+  }
+
+  it('submits successfully without retrying', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockResolvedValue(successResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
+  });
+
+  it('retries a transient network failure and then succeeds', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValueOnce(networkError())
+      .mockResolvedValueOnce(successResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(2);
+    expect(delays).toHaveLength(1);
+  });
+
+  it('retries a network error carried in the cause chain', async () => {
+    const fetchFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: networkError('connect ECONNREFUSED', 'ECONNREFUSED'),
+    });
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValueOnce(fetchFailure)
+      .mockResolvedValueOnce(successResponse());
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      { sleep: async () => {} },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a generic network error without a transport code', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce(successResponse());
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      { sleep: async () => {} },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries multiple consecutive transient failures and then succeeds', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValueOnce(networkError('read ECONNRESET'))
+      .mockRejectedValueOnce(networkError('connect ETIMEDOUT', 'ETIMEDOUT'))
+      .mockRejectedValueOnce(networkError('socket hang up'))
+      .mockResolvedValueOnce(successResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      { sleep, submitRetryAttempts: 4 },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(4);
+    expect(delays).toHaveLength(3);
+  });
+
+  it('retries TRY_AGAIN_LATER responses', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockResolvedValueOnce(retryLaterResponse())
+      .mockResolvedValueOnce(retryLaterResponse())
+      .mockResolvedValueOnce(successResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(3);
+    expect(delays).toHaveLength(2);
+  });
+
+  it('shares the attempt budget across transport errors and TRY_AGAIN_LATER', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValueOnce(networkError())
+      .mockResolvedValueOnce(retryLaterResponse())
+      .mockRejectedValueOnce(networkError('connect ETIMEDOUT', 'ETIMEDOUT'))
+      .mockResolvedValueOnce(successResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      { sleep, submitRetryAttempts: 4 },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(sendTransaction).toHaveBeenCalledTimes(4);
+    expect(delays).toHaveLength(3);
+  });
+
+  it('grows retry delays exponentially when jitter is at its maximum', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValueOnce(networkError())
+      .mockRejectedValueOnce(networkError())
+      .mockRejectedValueOnce(networkError())
+      .mockResolvedValueOnce(successResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      {
+        sleep,
+        random: () => 1,
+        submitRetryAttempts: 4,
+        submitRetryBaseDelayMs: 100,
+        submitRetryMaxDelayMs: 1_000,
+      },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).resolves.toEqual({ hash: HASH, status: 'SUCCESS' });
+    expect(delays).toEqual([100, 200, 400]);
+  });
+
+  it('applies jitter while staying within the maximum delay', async () => {
+    const failingSend = () =>
+      vi
+        .fn<rpc.Server['sendTransaction']>()
+        .mockRejectedValueOnce(networkError())
+        .mockRejectedValueOnce(networkError())
+        .mockRejectedValueOnce(networkError())
+        .mockResolvedValueOnce(successResponse());
+
+    const low = recordingSleep();
+    const lowSubject = client(
+      { sendTransaction: failingSend(), getTransaction: finalSuccess() },
+      {
+        sleep: low.sleep,
+        random: () => 0,
+        submitRetryAttempts: 4,
+        submitRetryBaseDelayMs: 100,
+        submitRetryMaxDelayMs: 1_000,
+      },
+    );
+    await expect(lowSubject.submitSigned(ENVELOPE)).resolves.toEqual({
+      hash: HASH,
+      status: 'SUCCESS',
+    });
+    expect(low.delays).toEqual([50, 100, 200]);
+
+    const capped = recordingSleep();
+    const cappedSubject = client(
+      { sendTransaction: failingSend(), getTransaction: finalSuccess() },
+      {
+        sleep: capped.sleep,
+        random: () => 1,
+        submitRetryAttempts: 4,
+        submitRetryBaseDelayMs: 100,
+        submitRetryMaxDelayMs: 150,
+      },
+    );
+    await expect(cappedSubject.submitSigned(ENVELOPE)).resolves.toEqual({
+      hash: HASH,
+      status: 'SUCCESS',
+    });
+    expect(capped.delays).toEqual([100, 150, 150]);
+    expect(Math.max(...capped.delays)).toBeLessThanOrEqual(150);
+  });
+
+  it('gives up after exhausting the retry-attempt limit on transport errors', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValue(networkError('socket hang up'));
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      { sleep, submitRetryAttempts: 3 },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(
+      /submitting the signed transaction: socket hang up/,
+    );
+    expect(sendTransaction).toHaveBeenCalledTimes(3);
+    expect(delays).toHaveLength(2);
+  });
+
+  it('gives up after exhausting the retry-attempt limit on TRY_AGAIN_LATER', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockResolvedValue(retryLaterResponse());
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client(
+      { sendTransaction, getTransaction: finalSuccess() },
+      { sleep, submitRetryAttempts: 3 },
+    );
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(
+      /kept answering TRY_AGAIN_LATER after 3 attempts/,
+    );
+    expect(sendTransaction).toHaveBeenCalledTimes(3);
+    expect(delays).toHaveLength(2);
+  });
+
+  it('fails immediately on decode errors', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValue(new Error('could not decode transaction envelope'));
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(
+      /submitting the signed transaction: could not decode/,
+    );
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
+  });
+
+  it('fails immediately on validation errors', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValue(new Error('invalid transaction: bad sequence number'));
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(
+      /submitting the signed transaction: invalid transaction/,
+    );
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
+  });
+
+  it('fails immediately on non-retryable transport errors', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValue(
+        Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' }),
+      );
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow(/certificate has expired/);
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
+  });
+
+  it('does not retry a permanent SDK error', async () => {
+    const sendTransaction = vi
+      .fn<rpc.Server['sendTransaction']>()
+      .mockRejectedValue(new SplitStreamError('invalid signed envelope'));
+    const { sleep, delays } = recordingSleep();
+
+    const subject = client({ sendTransaction, getTransaction: finalSuccess() }, { sleep });
+
+    await expect(subject.submitSigned(ENVELOPE)).rejects.toThrow('invalid signed envelope');
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(delays).toEqual([]);
   });
 });
