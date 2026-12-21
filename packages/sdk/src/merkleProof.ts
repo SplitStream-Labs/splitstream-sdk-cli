@@ -9,7 +9,7 @@ import {
   hexToBytes,
 } from './bytes.js';
 import { SplitStreamError } from './errors.js';
-import { findManifestEntry, type Manifest, type ManifestEntry } from './types.js';
+import { findManifestEntry, type CycleId, type Manifest, type ManifestEntry } from './types.js';
 
 /**
  * Client-side Merkle reconstruction for `credit_claim` proofs.
@@ -73,7 +73,7 @@ export interface MerkleTree {
 
 /** Everything the CLI needs to sign a `credit_claim` for one contributor. */
 export interface ClaimProof {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Address whose leaf this proof is for. */
   readonly contributor: string;
   readonly github: string;
@@ -143,14 +143,32 @@ export function merkleLeaf(stellar: string, amount: bigint): Uint8Array {
 
 /** Hashes two child nodes, sorting the pair so the tree is order-independent. */
 export function hashPair(a: Uint8Array, b: Uint8Array): Uint8Array {
+  assertHashPairInput(a, 'hashPair first argument');
+  assertHashPairInput(b, 'hashPair second argument');
   const [left, right] = compareBytes(a, b) <= 0 ? [a, b] : [b, a];
   return sha256(concatBytes(left, right));
+}
+
+function assertHashPairInput(value: unknown, what: string): asserts value is Uint8Array {
+  if (!(value instanceof Uint8Array)) {
+    throw new SplitStreamError(`${what} must be a Uint8Array of ${MERKLE_HASH_BYTES} bytes`);
+  }
+  if (value.length !== MERKLE_HASH_BYTES) {
+    throw new SplitStreamError(`${what} must be ${MERKLE_HASH_BYTES} bytes, received ${value.length}`);
+  }
 }
 
 function assertHashSize(value: Uint8Array, what: string): void {
   if (value.length !== MERKLE_HASH_BYTES) {
     throw new SplitStreamError(`${what} must be ${MERKLE_HASH_BYTES} bytes, received ${value.length}`);
   }
+}
+
+/** A built tree plus the leaf position of each input address. */
+interface IndexedMerkleTree {
+  readonly tree: MerkleTree;
+  /** Leaf index keyed by the `stellar` string exactly as it was passed in. */
+  readonly indexByStellar: ReadonlyMap<string, number>;
 }
 
 /**
@@ -166,6 +184,14 @@ function assertHashSize(value: Uint8Array, what: string): void {
  *   or holds the same address more than once
  */
 export function buildMerkleTree(inputs: readonly MerkleLeafInput[]): MerkleTree {
+  return buildIndexedMerkleTree(inputs).tree;
+}
+
+/**
+ * Builds the tree and records where each address landed after sorting, so a
+ * proof can be built by position instead of searching the leaves by hash.
+ */
+function buildIndexedMerkleTree(inputs: readonly MerkleLeafInput[]): IndexedMerkleTree {
   if (inputs.length === 0) {
     throw new SplitStreamError('cannot build a Merkle tree with no leaves');
   }
@@ -187,6 +213,11 @@ export function buildMerkleTree(inputs: readonly MerkleLeafInput[]): MerkleTree 
     );
   }
 
+  const indexByStellar = new Map<string, number>();
+  for (const [index, { input }] of keyed.entries()) {
+    indexByStellar.set(input.stellar, index);
+  }
+
   let level = keyed.map(({ input }) => merkleLeaf(input.stellar, input.amount));
   for (const [index, leaf] of level.entries()) {
     assertHashSize(leaf, `leaf[${index}]`);
@@ -205,7 +236,10 @@ export function buildMerkleTree(inputs: readonly MerkleLeafInput[]): MerkleTree 
     layers.push(level);
   }
 
-  return { leaves: layers[0] as Uint8Array[], layers, root: level[0] as Uint8Array };
+  return {
+    tree: { leaves: layers[0] as Uint8Array[], layers, root: level[0] as Uint8Array },
+    indexByStellar,
+  };
 }
 
 /** Converts a parsed manifest's rows into leaf inputs. */
@@ -227,15 +261,60 @@ export function computeManifestRoot(manifest: Manifest): string {
 }
 
 /**
+ * Leaf-hash lookups, built once per tree on the first {@link merkleProofForLeaf}
+ * call so later lookups on the same tree do not scan every leaf. Keyed by the
+ * tree object; trees are read-only, so an entry never goes stale.
+ */
+const leafIndexCache = new WeakMap<MerkleTree, ReadonlyMap<string, number>>();
+
+/** Position of `leaf` in `tree.leaves`, or -1. With repeated hashes, the first match wins. */
+function leafIndexOf(tree: MerkleTree, leaf: Uint8Array): number {
+  let indexByHash = leafIndexCache.get(tree);
+  if (indexByHash === undefined) {
+    const built = new Map<string, number>();
+    for (const [index, candidate] of tree.leaves.entries()) {
+      const key = bytesToHex(candidate);
+      if (!built.has(key)) built.set(key, index);
+    }
+    leafIndexCache.set(tree, built);
+    indexByHash = built;
+  }
+  return indexByHash.get(bytesToHex(leaf)) ?? -1;
+}
+
+/**
  * Returns the sibling hashes proving `leaf` belongs to `tree`.
  *
- * A level where the node was promoted (no sibling) contributes no element, so
- * the proof may be shorter than the tree's height.
+ * A wrapper around {@link merkleProofAtIndex} for callers that hold the leaf
+ * hash rather than its position. If the same hash appears more than once, the
+ * proof is for its first position.
+ *
+ * @throws {SplitStreamError} when `leaf` is not one of the tree's leaves
  */
 export function merkleProofForLeaf(tree: MerkleTree, leaf: Uint8Array): Uint8Array[] {
-  const index = tree.leaves.findIndex((candidate) => bytesEqual(candidate, leaf));
+  const index = leafIndexOf(tree, leaf);
   if (index < 0) {
     throw new SplitStreamError('leaf is not part of this Merkle tree');
+  }
+  return merkleProofAtIndex(tree, index);
+}
+
+/**
+ * Returns the sibling hashes proving the leaf at `index` belongs to `tree`.
+ *
+ * The proof depends only on the leaf's position, never on comparing hashes, so
+ * it is correct even when two leaves hash the same. A level where the node was
+ * promoted (no sibling) contributes no element, so the proof may be shorter than
+ * the tree's height.
+ *
+ * @param index - position in `tree.leaves` (canonical, pubkey-ordered)
+ * @throws {SplitStreamError} when `index` is not an integer in `[0, tree.leaves.length)`
+ */
+export function merkleProofAtIndex(tree: MerkleTree, index: number): Uint8Array[] {
+  if (!Number.isInteger(index) || index < 0 || index >= tree.leaves.length) {
+    throw new SplitStreamError(
+      `leaf index ${String(index)} is out of range for a Merkle tree with ${tree.leaves.length} leaves`,
+    );
   }
 
   const proof: Uint8Array[] = [];
@@ -259,8 +338,8 @@ export function merkleProofForLeaf(tree: MerkleTree, leaf: Uint8Array): Uint8Arr
  * Uses the same sorted-pair fold as the contract's `verify_proof`. The leaf,
  * every sibling and the root must each decode to exactly
  * {@link MERKLE_HASH_BYTES} bytes, as the contract's `BytesN<32>` arguments
- * do: `hashPair` would happily hash a sibling of any length, so without this
- * check a malformed proof could verify here and then fail on-chain.
+ * do: a malformed proof must fail here rather than only on-chain. Each input is
+ * validated individually so the error names the offending position.
  *
  * @param proof - sibling hashes, lowercase hex
  * @param leaf - leaf hash, lowercase hex
@@ -300,9 +379,12 @@ export function buildClaimProof(manifest: Manifest, identifier: string): ClaimPr
     );
   }
 
-  const leaf = merkleLeaf(entry.stellar, entry.amount);
-  const tree = buildMerkleTree(manifestToLeafInputs(manifest));
-  const proof = merkleProofForLeaf(tree, leaf);
+  const { tree, indexByStellar } = buildIndexedMerkleTree(manifestToLeafInputs(manifest));
+  // `entry` is one of `manifest.entries`, which are exactly the tree's inputs,
+  // so its address is always in the index.
+  const leafIndex = indexByStellar.get(entry.stellar) as number;
+  const leaf = tree.leaves[leafIndex] as Uint8Array;
+  const proof = merkleProofAtIndex(tree, leafIndex);
   const computedRoot = bytesToHex(tree.root);
 
   return {
@@ -311,7 +393,7 @@ export function buildClaimProof(manifest: Manifest, identifier: string): ClaimPr
     github: entry.github,
     issuesClosed: entry.issuesClosed,
     amount: entry.amount,
-    leafIndex: tree.leaves.findIndex((candidate) => bytesEqual(candidate, leaf)),
+    leafIndex,
     leaf: bytesToHex(leaf),
     proof: proof.map(bytesToHex),
     computedRoot,

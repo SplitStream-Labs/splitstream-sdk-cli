@@ -46,6 +46,10 @@ network passphrase and contract IDs must also be configured.
 
 A command that fails prints one line and exits non-zero.
 
+Cycle ids are `u64` on-chain. Every `--cycle` flag accepts the full `u64`
+range without precision loss, and JSON output prints an id above
+`Number.MAX_SAFE_INTEGER` as a decimal string.
+
 ## `splitstream simulate`
 
 Dry run over merged pull requests. Counts the distinct issues each contributor
