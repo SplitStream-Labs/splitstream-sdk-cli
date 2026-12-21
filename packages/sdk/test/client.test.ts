@@ -19,6 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   SplitStreamClient,
   SplitStreamError,
+  U64_MAX,
   buildClaimProof,
   bytesToHex,
   merkleLeaf,
