@@ -19,14 +19,18 @@ import {
 } from '../src/index.js';
 import { ADDRESS_A } from './fixtures.js';
 
-function diagnosticWith(data: xdr.ScVal): xdr.DiagnosticEvent {
+function diagnosticWith(
+  data: xdr.ScVal,
+  contractId: string | null = null,
+  topics: xdr.ScVal[] = [],
+): xdr.DiagnosticEvent {
   return new xdr.DiagnosticEvent({
     inSuccessfulContractCall: false,
     event: new xdr.ContractEvent({
       ext: xdr.ExtensionPoint.v0(),
-      contractId: null,
-      type: xdr.ContractEventType.system,
-      body: xdr.ContractEventBody.v0(new xdr.ContractEventV0({ topics: [], data })),
+      contractId: contractId === null ? null : new xdr.ContractId(StrKey.decodeContract(contractId)),
+      type: contractId === null ? xdr.ContractEventType.system : xdr.ContractEventType.contract,
+      body: xdr.ContractEventBody.v0(new xdr.ContractEventV0({ topics, data })),
     }),
   });
 }
@@ -115,6 +119,39 @@ describe('integer encoding', () => {
     const encoded = i128ToScVal(amount);
     expect(encoded.type).toBe('scvI128');
     expect(scValToBigInt(encoded, 'test')).toBe(amount);
+  });
+
+  it('accepts the i128 range boundaries', () => {
+    const min = -(2n ** 127n);
+    const max = 2n ** 127n - 1n;
+    expect(scValToBigInt(i128ToScVal(min), 'test')).toBe(min);
+    expect(scValToBigInt(i128ToScVal(0n), 'test')).toBe(0n);
+    expect(scValToBigInt(i128ToScVal(max), 'test')).toBe(max);
+  });
+
+  it('rejects bigints outside the i128 range with a SplitStreamError naming the range', () => {
+    const belowMin = -(2n ** 127n) - 1n;
+    const atMaxExclusive = 2n ** 127n;
+    expect(() => i128ToScVal(belowMin)).toThrow(SplitStreamError);
+    expect(() => i128ToScVal(belowMin)).toThrow(/i128 value must be in the range/);
+    expect(() => i128ToScVal(belowMin)).toThrow(/2\^127/);
+    expect(() => i128ToScVal(atMaxExclusive)).toThrow(SplitStreamError);
+    expect(() => i128ToScVal(atMaxExclusive)).toThrow(/i128 value must be in the range/);
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['a number', 42],
+    ['a string', '42'],
+    ['a boolean', true],
+    ['an object', {}],
+    ['an array', []],
+  ])('rejects a non-bigint i128 value (%s)', (_label, value) => {
+    expect(() => i128ToScVal(value as unknown as bigint)).toThrow(SplitStreamError);
+    expect(() => i128ToScVal(value as unknown as bigint)).toThrow(
+      /i128 value must be a bigint in the range/,
+    );
   });
 
   it('rejects a non-u32 value', () => {
@@ -288,5 +325,52 @@ describe('findContractErrorCode', () => {
       diagnosticWith(xdr.ScVal.scvError(xdr.ScError.sceBudget(xdr.ScErrorCode.scecExceededLimit))),
     ];
     expect(findContractErrorCode(events)).toBeNull();
+  });
+
+  it('filters events by contract id and skips unrelated contract errors', () => {
+    const vault = StrKey.encodeContract(Buffer.alloc(32, 1));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 2));
+    const events = [
+      diagnosticWith(xdr.ScVal.scvError(xdr.ScError.sceContract(6)), token),
+      diagnosticWith(xdr.ScVal.scvError(xdr.ScError.sceContract(9)), vault),
+    ];
+    expect(findContractErrorCode(events, vault)).toBe(9);
+    expect(findContractErrorCode(events, token)).toBe(6);
+    expect(findContractErrorCode(events)).toBe(6);
+  });
+
+  it('returns null when no event matches the contract id filter', () => {
+    const vault = StrKey.encodeContract(Buffer.alloc(32, 1));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 2));
+    const events = [diagnosticWith(xdr.ScVal.scvError(xdr.ScError.sceContract(6)), token)];
+    expect(findContractErrorCode(events, vault)).toBeNull();
+  });
+
+  it('rejects an invalid contract id filter', () => {
+    expect(() => findContractErrorCode([], 'not-a-contract')).toThrow(SplitStreamError);
+    expect(() => findContractErrorCode([], 'not-a-contract')).toThrow(/valid Stellar contract/);
+  });
+
+  it('finds a matching contract error nested in maps, vectors, and topics', () => {
+    const vault = StrKey.encodeContract(Buffer.alloc(32, 1));
+    const token = StrKey.encodeContract(Buffer.alloc(32, 2));
+    const nestedData = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvVec([xdr.ScVal.scvError(xdr.ScError.sceContract(4))]),
+        val: xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol('error'),
+            val: xdr.ScVal.scvVec([xdr.ScVal.scvError(xdr.ScError.sceContract(18))]),
+          }),
+        ]),
+      }),
+    ]);
+    const events = [
+      diagnosticWith(nestedData, token),
+      diagnosticWith(xdr.ScVal.scvU32(0), vault, [
+        xdr.ScVal.scvVec([xdr.ScVal.scvError(xdr.ScError.sceContract(11))]),
+      ]),
+    ];
+    expect(findContractErrorCode(events, vault)).toBe(11);
   });
 });

@@ -290,6 +290,14 @@ kind such as a muxed `M...` account, throws a `SplitStreamError` that starts
 with `name` (default `address`). A secret seed passed by mistake is not echoed
 in the message.
 
+`i128ToScVal(value)` requires a bigint in the range `-(2^127)` to `2^127 - 1`
+and throws a `SplitStreamError` naming that range for any other value.
+
+`findContractErrorCode(events, contractId?)` returns the first `SCE_CONTRACT`
+error code. When `contractId` (`C...`) is given, it scans only events emitted by
+that contract, so an error from another contract is not reported as a vault
+error.
+
 [splitstream-core]: https://splitstream.gitbook.io/splitstream-core/
 [splitstream-actions]: https://splitstream.gitbook.io/splitstream-actions/
 [actions-manifest]: https://splitstream.gitbook.io/splitstream-actions/manifest-reference
