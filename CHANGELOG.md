@@ -6,18 +6,35 @@ both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`scValToHexOrNull` no longer turns numeric values into hex.** A `u32`,
+  `u64` or `i128` used to be padded to 16 bytes, so a numeric root-like value
+  silently became a plausible 32-character hex string. The helper now accepts
+  only bytes and hex strings and throws on every other `ScVal`.
+
 ### Changed
 
+- **`verifyMerkleProof` checks hash lengths.** The leaf, every proof element and
+  the root must each be 32 bytes, or it throws a `SplitStreamError` naming the
+  value. Before, a malformed proof could verify locally and then fail on-chain.
+- **`buildMerkleTree` rejects duplicate addresses.** Passing the same Stellar
+  address twice now throws a `SplitStreamError` listing the duplicates, matching
+  `parseManifest`. `computeMerkleRoot` inherits the check.
 - **`percentOf` validates `digits`.** It now throws a clear `Error` when
   `digits` is not an integer between 0 and 38, instead of a raw `RangeError`
   from `BigInt` or a misleading "token decimals" message.
 
 ### Added
 
+- `CycleId`, `U64_MAX` and `normalizeCycleId` are exported from the SDK. The
+  CLI parses `--cycle` as a full `u64` and prints a large id as a decimal
+  string in JSON output.
 - Edge-case tests for `percentOf`, the byte helpers (`bytesToBase64`,
   `i128ToBytes`/`bytesToI128`, `hexToBytes`), and a snapshot of the
   `VAULT_METHODS`/`TOKEN_METHODS` entrypoint names checked against every
   client method.
+- Regression tests for bigint cycle ids and for rejecting numeric root values.
 - Dependabot configuration for the npm workspace and GitHub Actions.
 
 ## [0.2.0] - 2026-11-28

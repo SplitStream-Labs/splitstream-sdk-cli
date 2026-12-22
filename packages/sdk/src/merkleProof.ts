@@ -9,7 +9,7 @@ import {
   hexToBytes,
 } from './bytes.js';
 import { SplitStreamError } from './errors.js';
-import { findManifestEntry, type Manifest, type ManifestEntry } from './types.js';
+import { findManifestEntry, type CycleId, type Manifest, type ManifestEntry } from './types.js';
 
 /**
  * Client-side Merkle reconstruction for `credit_claim` proofs.
@@ -73,7 +73,7 @@ export interface MerkleTree {
 
 /** Everything the CLI needs to sign a `credit_claim` for one contributor. */
 export interface ClaimProof {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Address whose leaf this proof is for. */
   readonly contributor: string;
   readonly github: string;
@@ -158,17 +158,36 @@ function assertHashSize(value: Uint8Array, what: string): void {
  *
  * Leaves are ordered by ascending Stellar public-key bytes; an unpaired node is
  * promoted unchanged (matching splitstream-core's verifier).
+ *
+ * Each Stellar address may appear only once, as in a parsed manifest: with two
+ * leaves for one address, a proof lookup could not tell which one is meant.
+ *
+ * @throws {SplitStreamError} when `inputs` is empty, holds an invalid address,
+ *   or holds the same address more than once
  */
 export function buildMerkleTree(inputs: readonly MerkleLeafInput[]): MerkleTree {
   if (inputs.length === 0) {
     throw new SplitStreamError('cannot build a Merkle tree with no leaves');
   }
 
-  const sorted = [...inputs].sort((a, b) =>
-    compareBytes(stellarKeyBytes(a.stellar), stellarKeyBytes(b.stellar)),
-  );
+  const keyed = inputs.map((input) => ({ input, key: stellarKeyBytes(input.stellar) }));
+  keyed.sort((a, b) => compareBytes(a.key, b.key));
 
-  let level = sorted.map((input) => merkleLeaf(input.stellar, input.amount));
+  // Sorting puts equal keys side by side, so comparing neighbours finds every duplicate.
+  const duplicates = new Set<string>();
+  for (let index = 1; index < keyed.length; index += 1) {
+    const current = keyed[index] as (typeof keyed)[number];
+    if (bytesEqual((keyed[index - 1] as (typeof keyed)[number]).key, current.key)) {
+      duplicates.add(current.input.stellar);
+    }
+  }
+  if (duplicates.size > 0) {
+    throw new SplitStreamError(
+      `cannot build a Merkle tree with duplicate Stellar addresses: ${[...duplicates].join(', ')}`,
+    );
+  }
+
+  let level = keyed.map(({ input }) => merkleLeaf(input.stellar, input.amount));
   for (const [index, leaf] of level.entries()) {
     assertHashSize(leaf, `leaf[${index}]`);
   }
@@ -237,18 +256,33 @@ export function merkleProofForLeaf(tree: MerkleTree, leaf: Uint8Array): Uint8Arr
 /**
  * Verifies a proof locally before it is submitted.
  *
- * Uses the same sorted-pair fold as the contract's `verify_proof`.
+ * Uses the same sorted-pair fold as the contract's `verify_proof`. The leaf,
+ * every sibling and the root must each decode to exactly
+ * {@link MERKLE_HASH_BYTES} bytes, as the contract's `BytesN<32>` arguments
+ * do: `hashPair` would happily hash a sibling of any length, so without this
+ * check a malformed proof could verify here and then fail on-chain.
  *
  * @param proof - sibling hashes, lowercase hex
  * @param leaf - leaf hash, lowercase hex
  * @param root - expected root, lowercase hex
+ * @throws {SplitStreamError} when the leaf, a sibling or the root is not a 32-byte hash
  */
 export function verifyMerkleProof(proof: readonly string[], leaf: string, root: string): boolean {
-  let computed = hexToBytes(leaf, 'leaf');
-  for (const [index, sibling] of proof.entries()) {
-    computed = hashPair(computed, hexToBytes(sibling, `proof[${index}]`));
+  const leafBytes = decodeHash(leaf, 'leaf');
+  const siblings = proof.map((sibling, index) => decodeHash(sibling, `proof[${index}]`));
+  const rootBytes = decodeHash(root, 'root');
+
+  let computed = leafBytes;
+  for (const sibling of siblings) {
+    computed = hashPair(computed, sibling);
   }
-  return bytesEqual(computed, hexToBytes(root, 'root'));
+  return bytesEqual(computed, rootBytes);
+}
+
+function decodeHash(value: string, what: string): Uint8Array {
+  const bytes = hexToBytes(value, what);
+  assertHashSize(bytes, what);
+  return bytes;
 }
 
 /**

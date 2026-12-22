@@ -10,7 +10,14 @@ import {
 } from '@stellar/stellar-sdk';
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
-import { parseCycleInfo, parseVesting, type CycleInfo, type VestingInfo } from './types.js';
+import {
+  normalizeCycleId,
+  parseCycleInfo,
+  parseVesting,
+  type CycleId,
+  type CycleInfo,
+  type VestingInfo,
+} from './types.js';
 import {
   addressToScVal,
   findContractErrorCode,
@@ -59,6 +66,8 @@ export interface SplitStreamClientOptions {
    * should leave this unset so the client builds its own from `rpcUrl`.
    */
   server?: rpc.Server;
+  /** Options passed to `rpc.Server` when the client constructs its own server. */
+  serverOptions?: rpc.Server.Options;
   /** Poll interval while waiting for a submitted transaction. Default 2000ms. */
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
@@ -156,7 +165,11 @@ export class SplitStreamClient {
     this.networkPassphrase = requireNonEmpty(options.networkPassphrase, 'networkPassphrase');
     this.vaultContractId = requireContractId(options.vaultContractId, 'vaultContractId');
     this.tokenContractId = requireContractId(options.tokenContractId, 'tokenContractId');
-    this.server = options.server ?? new rpc.Server(this.rpcUrl);
+    this.server =
+      options.server ??
+      (options.serverOptions === undefined
+        ? new rpc.Server(this.rpcUrl)
+        : new rpc.Server(this.rpcUrl, options.serverOptions));
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
     this.pollIntervalMs = requirePollMs(
@@ -233,31 +246,37 @@ export class SplitStreamClient {
    *
    * `splitstream-core` exposes `get_cycle_info(u64) -> Option<CycleInfo>`; the
    * old `get_cycle_root` entrypoint does not exist on the deployed vault.
+   *
+   * `cycleId` is validated once and encoded as `u64`. Ids above
+   * `Number.MAX_SAFE_INTEGER` must be passed as a `bigint`; an unsafe `number`
+   * is rejected rather than silently rounded.
    */
-  async getCycleInfo(cycleId: number): Promise<CycleInfo | null> {
+  async getCycleInfo(cycleId: CycleId): Promise<CycleInfo | null> {
+    const id = normalizeCycleId(cycleId);
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.getCycleInfo,
-      [u64ToScVal(cycleId)],
-      `cycle ${cycleId} info`,
+      [u64ToScVal(id)],
+      `cycle ${id} info`,
     );
     if (isVoidScVal(retval)) return null;
     return parseCycleInfo(scValToNativeValue(retval), cycleId);
   }
 
   /** Published Merkle root for `cycleId`, lowercase hex, or `null` if unposted. */
-  async getCycleRoot(cycleId: number): Promise<string | null> {
+  async getCycleRoot(cycleId: CycleId): Promise<string | null> {
     return (await this.getCycleInfo(cycleId))?.root ?? null;
   }
 
   /** Whether `contributor` has already pulled their `cycleId` allocation. */
-  async hasClaimed(cycleId: number, contributor: string): Promise<boolean> {
+  async hasClaimed(cycleId: CycleId, contributor: string): Promise<boolean> {
     this.assertAddress(contributor, 'contributor');
+    const id = normalizeCycleId(cycleId);
     const retval = await this.simulateRead(
       this.vault,
       VAULT_METHODS.hasClaimed,
-      [u64ToScVal(cycleId), addressToScVal(contributor)],
-      `claim status of ${contributor} for cycle ${cycleId}`,
+      [u64ToScVal(id), addressToScVal(contributor)],
+      `claim status of ${contributor} for cycle ${id}`,
     );
     return scValToBool(retval, 'has_claimed');
   }
@@ -385,13 +404,14 @@ export class SplitStreamClient {
    * Builds the unsigned `credit_claim` transaction.
    *
    * @param contributor - address claiming; also the transaction source
-   * @param cycleId - cycle whose root the proof is for
+   * @param cycleId - cycle whose root the proof is for; validated and encoded
+   *   as `u64`, so ids above `Number.MAX_SAFE_INTEGER` must be `bigint`
    * @param amount - amount committed to in the leaf, base units
    * @param proof - sibling hashes, lowercase hex, from `merkleProof.ts`
    */
   async buildClaimTx(
     contributor: string,
-    cycleId: number,
+    cycleId: CycleId,
     amount: bigint,
     proof: readonly string[],
   ): Promise<Transaction> {
@@ -399,11 +419,12 @@ export class SplitStreamClient {
     if (amount < 0n) {
       throw new SplitStreamError(`claim amount must not be negative, received ${amount.toString()}`);
     }
+    const id = normalizeCycleId(cycleId);
     return this.prepareInvocation(
       contributor,
       VAULT_METHODS.creditClaim,
-      [addressToScVal(contributor), u64ToScVal(cycleId), i128ToScVal(amount), proofToScVal(proof)],
-      `credit_claim for cycle ${cycleId}`,
+      [addressToScVal(contributor), u64ToScVal(id), i128ToScVal(amount), proofToScVal(proof)],
+      `credit_claim for cycle ${id}`,
     );
   }
 

@@ -1,7 +1,15 @@
-import { SplitStreamClient, computeManifestRoot, type CycleInfo, type Manifest } from '@splitstream/sdk';
+import {
+  SplitStreamClient,
+  computeManifestRoot,
+  normalizeCycleId,
+  type CycleId,
+  type CycleInfo,
+  type Manifest,
+} from '@splitstream/sdk';
 import type { Command } from 'commander';
 
 import { loadConfig, requireChainConfig } from '../config.js';
+import { parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, renderTable } from '../output.js';
 
@@ -25,7 +33,7 @@ export interface VerifyCheck {
 
 export interface VerifyResult {
   readonly source: string | null;
-  readonly cycleId: number | null;
+  readonly cycleId: CycleId | null;
   readonly checks: readonly VerifyCheck[];
   readonly ok: boolean;
 }
@@ -34,16 +42,9 @@ export interface VerifyDependencies {
   client?: Pick<SplitStreamClient, 'getCycleInfo'>;
 }
 
-function parseCycleId(value: string | undefined): number | undefined {
+function parseCycleId(value: string | undefined): CycleId | undefined {
   if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value)) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed)) {
-    throw new Error(`--cycle must be a safe non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseCycleIdArg(value);
 }
 
 function check(name: string, passed: boolean, details: string): VerifyCheck {
@@ -153,7 +154,8 @@ export async function runVerify(
     check(
       'Cycle ID',
       manifest.cycleId >= 0 &&
-        (expectedCycle === undefined || manifest.cycleId === expectedCycle),
+        (expectedCycle === undefined ||
+          normalizeCycleId(manifest.cycleId) === normalizeCycleId(expectedCycle)),
       expectedCycle === undefined
         ? `manifest cycle ${manifest.cycleId}`
         : `manifest cycle ${manifest.cycleId}; requested cycle ${expectedCycle}`,
