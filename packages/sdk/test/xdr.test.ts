@@ -1,4 +1,4 @@
-import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { Keypair, StrKey, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -13,6 +13,7 @@ import {
   scValToBool,
   scValToHexOrNull,
   scValToNativeValue,
+  scValToString,
   u32ToScVal,
   u64ToScVal,
 } from '../src/index.js';
@@ -30,11 +31,85 @@ function diagnosticWith(data: xdr.ScVal): xdr.DiagnosticEvent {
   });
 }
 
-describe('address and integer encoding', () => {
+describe('address encoding', () => {
   it('round-trips an address', () => {
     expect(scValToNativeValue(addressToScVal(ADDRESS_A))).toBe(ADDRESS_A);
   });
 
+  it('round-trips a contract address', () => {
+    const contract = StrKey.encodeContract(Buffer.alloc(32, 7));
+    const encoded = addressToScVal(contract, 'vaultContractId');
+    expect(encoded.type).toBe('scvAddress');
+    expect(scValToNativeValue(encoded)).toBe(contract);
+  });
+});
+
+describe('addressToScVal validation', () => {
+  /** ADDRESS_A with its last character changed, so the checksum no longer matches. */
+  const badChecksum = `${ADDRESS_A.slice(0, -1)}${ADDRESS_A.endsWith('A') ? 'B' : 'A'}`;
+
+  it.each([
+    ['an empty string', ''],
+    ['plain text', 'not-an-address'],
+    ['a bad checksum', badChecksum],
+    ['a lowercase address', ADDRESS_A.toLowerCase()],
+    ['surrounding whitespace', ` ${ADDRESS_A} `],
+    ['a truncated address', ADDRESS_A.slice(0, 20)],
+  ])('rejects %s with a SplitStreamError naming the argument', (_label, value) => {
+    expect(() => addressToScVal(value, 'contributor')).toThrow(SplitStreamError);
+    expect(() => addressToScVal(value, 'contributor')).toThrow(
+      `contributor must be a valid Stellar account (G...) or contract (C...) address, received "${value}"`,
+    );
+  });
+
+  it('names the argument "address" when no name is given', () => {
+    expect(() => addressToScVal('nope')).toThrow(/^address must be a valid Stellar account/);
+  });
+
+  it.each([
+    ['a muxed account (M...)', StrKey.encodeMed25519PublicKey(Buffer.alloc(40, 3))],
+    ['a claimable balance id (B...)', StrKey.encodeClaimableBalance(Buffer.alloc(33, 0))],
+    ['a liquidity pool id (L...)', StrKey.encodeLiquidityPool(Buffer.alloc(32, 5))],
+    ['a pre-auth transaction hash (T...)', StrKey.encodePreAuthTx(Buffer.alloc(32, 6))],
+    ['a sha256 hash signer (X...)', StrKey.encodeSha256Hash(Buffer.alloc(32, 8))],
+  ])('rejects %s, which is a valid strkey of the wrong type', (_label, value) => {
+    // stellar-sdk's Address accepts some of these (M, B, L) and would encode them.
+    expect(() => addressToScVal(value, 'contributor')).toThrow(SplitStreamError);
+    expect(() => addressToScVal(value, 'contributor')).toThrow(/^contributor must be a valid Stellar account/);
+  });
+
+  it('calls out a muxed account by kind', () => {
+    const muxed = StrKey.encodeMed25519PublicKey(Buffer.alloc(40, 3));
+    expect(() => addressToScVal(muxed, 'contributor')).toThrow(`received a muxed account (M...) "${muxed}"`);
+  });
+
+  it('never echoes a secret seed passed by mistake', () => {
+    const secret = Keypair.random().secret();
+    let message = '';
+    try {
+      addressToScVal(secret, 'contributor');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SplitStreamError);
+      message = (error as Error).message;
+    }
+    expect(message).toContain('received a secret seed (S...), which is not shown here');
+    expect(message).not.toContain(secret);
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['number', 42],
+    ['object', { address: ADDRESS_A }],
+  ])('rejects a non-string value (%s)', (type, value) => {
+    expect(() => addressToScVal(value as unknown as string, 'contributor')).toThrow(SplitStreamError);
+    expect(() => addressToScVal(value as unknown as string, 'contributor')).toThrow(
+      `received a non-string value (${type})`,
+    );
+  });
+});
+
+describe('integer encoding', () => {
   it('encodes i128 values exactly, including values above 2^53', () => {
     const amount = 123_456_789_012_345_678_901_234_567n;
     const encoded = i128ToScVal(amount);
@@ -110,6 +185,22 @@ describe('address and integer encoding', () => {
   it('decodes booleans and rejects mismatched types', () => {
     expect(scValToBool(nativeToScVal(true, { type: 'bool' }), 'test')).toBe(true);
     expect(() => scValToBool(nativeToScVal(1n, { type: 'i128' }), 'test')).toThrow(SplitStreamError);
+  });
+
+  it('decodes strings, symbols, and UTF-8 bytes and rejects empty or invalid values', () => {
+    expect(scValToString(nativeToScVal('USDC', { type: 'string' }), 'symbol')).toBe('USDC');
+    expect(scValToString(xdr.ScVal.scvSymbol('XLM'), 'symbol')).toBe('XLM');
+    expect(scValToString(bytesToScVal(new TextEncoder().encode(' SPLIT ')), 'symbol')).toBe('SPLIT');
+
+    expect(() => scValToString(nativeToScVal('   ', { type: 'string' }), 'symbol')).toThrow(
+      /empty string/,
+    );
+    expect(() => scValToString(bytesToScVal(new Uint8Array([0xff, 0xfe])), 'symbol')).toThrow(
+      /valid UTF-8/,
+    );
+    expect(() => scValToString(nativeToScVal(7, { type: 'u32' }), 'symbol')).toThrow(
+      /expected to be a string or bytes/,
+    );
   });
 });
 
