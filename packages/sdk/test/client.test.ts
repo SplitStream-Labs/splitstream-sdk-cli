@@ -17,8 +17,10 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ManifestParseError,
   SplitStreamClient,
   SplitStreamError,
+  TOKEN_METHODS,
   U64_MAX,
   buildClaimProof,
   bytesToHex,
@@ -28,6 +30,19 @@ import {
 } from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
+
+// Fixture values for the expectedRoot verification tests.
+// Derived with the same seeds and amounts as packages/sdk/test/fixtures.ts so
+// the proof/root values are cross-verified by merkleGolden.test.ts.
+const FIXTURE_ADDRESS_A = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 1)).publicKey();
+const FIXTURE_AMOUNT_A = 10_000_000n;
+const GOLDEN = {
+  root3: 'b93bbc239d5efb077997e74f7f0d4710fb513ad11565b8c5154ff5eca21aa0b0',
+  proofA: [
+    '0eaa9d9e443da9c8ad6b2f669c56fa5ea55416d33de6063fea357890ae14c1dd',
+    'a3e3b989c7c3201b69baf58b609c1f999af1fe65e2fa498eb89be32e900c56a1',
+  ],
+} as const;
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
 const TOKEN_ID = StrKey.encodeContract(new Uint8Array(32).fill(2));
 
@@ -47,11 +62,27 @@ const CONFIG: TestConfig = {
 
 /** Minimal fake of the parts of `rpc.Server` the client touches. */
 type ServerStub = {
+  getNetwork?: rpc.Server['getNetwork'];
   simulateTransaction?: rpc.Server['simulateTransaction'];
   getAccount?: rpc.Server['getAccount'];
   sendTransaction?: rpc.Server['sendTransaction'];
   getTransaction?: rpc.Server['getTransaction'];
 };
+
+function expectOnChainDecodeError(
+  error: unknown,
+  message: string,
+  parseMessage: string,
+): void {
+  expect(error).toBeInstanceOf(SplitStreamError);
+  expect(error).toMatchObject({
+    name: 'SplitStreamError',
+    message,
+    details: parseMessage,
+  });
+  expect((error as SplitStreamError).cause).toBeInstanceOf(ManifestParseError);
+  expect((error as SplitStreamError).cause).toMatchObject({ message: parseMessage });
+}
 
 function fakeServer(stub: ServerStub): rpc.Server {
   return stub as unknown as rpc.Server;
@@ -61,12 +92,20 @@ function client(
   stub: ServerStub,
   extra: Partial<Omit<SplitStreamClientOptions, 'server'>> = {},
 ): SplitStreamClient {
+  const networkPassphrase = extra.networkPassphrase ?? CONFIG.networkPassphrase;
+  const serverStub: ServerStub = {
+    getNetwork: async () => ({
+      passphrase: networkPassphrase,
+      protocolVersion: '22',
+    }),
+    ...stub,
+  };
   return new SplitStreamClient({
     ...CONFIG,
     pollIntervalMs: 1,
     pollTimeoutMs: 500,
     ...extra,
-    server: fakeServer(stub),
+    server: fakeServer(serverStub),
   });
 }
 
@@ -327,6 +366,16 @@ describe('SplitStreamClient constructor', () => {
     ).not.toThrow();
   });
 
+  it('defaults transactionTimeoutSecs to 30 and rejects invalid values', () => {
+    expect(client({}).transactionTimeoutSecs).toBe(30);
+    expect(client({}, { transactionTimeoutSecs: 120 }).transactionTimeoutSecs).toBe(120);
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(SplitStreamError);
+      expect(() => client({}, { transactionTimeoutSecs: invalid })).toThrow(/transactionTimeoutSecs/);
+    }
+  });
+
   it('rejects non-positive, non-finite and out-of-range pollIntervalMs', () => {
     const invalid = [
       0,
@@ -437,6 +486,20 @@ describe('read methods', () => {
     await expect(subject.getCycleRoot(3)).resolves.toBe('07'.repeat(32));
   });
 
+  it('wraps malformed get_cycle_info data as a SplitStreamError with its parse cause', async () => {
+    const subject = client({
+      simulateTransaction: async () =>
+        simulationSuccess(cycleInfoScVal({ root: new Uint8Array([1]) })),
+    });
+    const error = await subject.getCycleInfo(3).catch((caught: unknown) => caught);
+
+    expectOnChainDecodeError(
+      error,
+      'Failed to decode on-chain get_cycle_info response for cycle 3',
+      'get_cycle_info returned a root that is not 32 bytes of hex',
+    );
+  });
+
   it('decodes claim status', async () => {
     const subject = client({
       simulateTransaction: async () => simulationSuccess(nativeToScVal(true, { type: 'bool' })),
@@ -521,6 +584,41 @@ describe('read methods', () => {
     });
   });
 
+  it('wraps malformed get_vesting data as a SplitStreamError with its parse cause', async () => {
+    const retval = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol('total'),
+        val: nativeToScVal('not-an-integer'),
+      }),
+    ]);
+    const subject = client({
+      simulateTransaction: async () => simulationSuccess(retval),
+    });
+    const error = await subject.getVesting(CONTRIBUTOR).catch((caught: unknown) => caught);
+
+    expectOnChainDecodeError(
+      error,
+      `Failed to decode on-chain get_vesting response for ${CONTRIBUTOR}`,
+      'vesting.total must be an integer string of base units, received "not-an-integer"',
+    );
+  });
+
+  it('keeps RPC failures on the existing read error path', async () => {
+    const subject = client({
+      simulateTransaction: async () => {
+        throw new Error('connection reset');
+      },
+    });
+    const error = await subject.getCycleInfo(3).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SplitStreamError);
+    if (!(error instanceof SplitStreamError)) throw new Error('expected SplitStreamError');
+    expect(error.message).toBe('reading cycle 3 info: connection reset');
+    expect(error.details).toBe('connection reset');
+    expect(error.message).not.toContain('decode');
+    expect(error.cause).toBeUndefined();
+  });
+
   it('reads token decimals and the vault reserve from the token contract', async () => {
     const simulate = vi.fn(async () => simulationSuccess(nativeToScVal(6, { type: 'u32' })));
     const subject = client({ simulateTransaction: simulate });
@@ -531,6 +629,42 @@ describe('read methods', () => {
       simulateTransaction: async () => simulationSuccess(nativeToScVal(reserve, { type: 'i128' })),
     });
     await expect(subject2.getReserveBalance()).resolves.toBe(reserve);
+  });
+
+  it('reads token symbol from string and bytes responses and surfaces errors', async () => {
+    expect(TOKEN_METHODS.symbol).toBe('symbol');
+
+    const calledMethods: string[] = [];
+    const subjectStr = client({
+      simulateTransaction: async (tx) => {
+        const operation = tx.operations[0];
+        if (
+          operation?.type === 'invokeHostFunction' &&
+          operation.func.type === 'hostFunctionTypeInvokeContract'
+        ) {
+          calledMethods.push(operation.func.invokeContract.functionName.toString());
+        }
+        return simulationSuccess(nativeToScVal('USDC', { type: 'string' }));
+      },
+    });
+    await expect(subjectStr.getTokenSymbol()).resolves.toBe('USDC');
+    expect(calledMethods).toEqual(['symbol']);
+
+    const subjectBytes = client({
+      simulateTransaction: async () =>
+        simulationSuccess(xdr.ScVal.scvBytes(new TextEncoder().encode('SPLIT'))),
+    });
+    await expect(subjectBytes.getTokenSymbol()).resolves.toBe('SPLIT');
+
+    const subjectErr = client({
+      simulateTransaction: async () => simulationError('HostError: missing symbol'),
+    });
+    await expect(subjectErr.getTokenSymbol()).rejects.toThrow(SplitStreamError);
+
+    const subjectBad = client({
+      simulateTransaction: async () => simulationSuccess(nativeToScVal(42, { type: 'u32' })),
+    });
+    await expect(subjectBad.getTokenSymbol()).rejects.toThrow(/string or bytes/);
   });
 
   it('reads the vault liability ledger and free funds', async () => {
@@ -638,6 +772,35 @@ describe('buildClaimTx', () => {
     expect(await methodOf(await subject.buildClaimVestedTx(CONTRIBUTOR))).toBe('claim_vested');
   });
 
+  it('applies configured transactionTimeoutSecs to built and simulated transactions', async () => {
+    vi.useFakeTimers();
+    const fixedMs = 1_700_000_000_000;
+    const fixedSecs = Math.floor(fixedMs / 1000);
+    vi.setSystemTime(fixedMs);
+    try {
+      const simulatedTimeBounds: Array<string | undefined> = [];
+      const subject = client(
+        {
+          getAccount: async () => new Account(CONTRIBUTOR, '7'),
+          simulateTransaction: async (tx) => {
+            simulatedTimeBounds.push('timeBounds' in tx ? tx.timeBounds?.maxTime : undefined);
+            return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+          },
+        },
+        { transactionTimeoutSecs: 120 },
+      );
+
+      await subject.getBalance(CONTRIBUTOR);
+      const tx = await subject.buildClaimTx(CONTRIBUTOR, 3, 1_000n, ['00'.repeat(32)]);
+
+      const expectedMaxTime = String(fixedSecs + 120);
+      expect(simulatedTimeBounds).toEqual([expectedMaxTime, expectedMaxTime]);
+      expect(tx.timeBounds?.maxTime).toBe(expectedMaxTime);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('accepts an empty proof for a single-leaf claim and rejects a negative amount', async () => {
     const subject = client({
       getAccount: async () => new Account(CONTRIBUTOR, '7'),
@@ -692,6 +855,92 @@ describe('buildClaimTx', () => {
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, ['00'.repeat(32)])).rejects.toThrow(
       /must exist and be funded/,
     );
+  });
+});
+
+describe('buildClaimTx expectedRoot verification', () => {
+  /**
+   * We use the golden fixture so the proof/leaf/root values are cross-verified
+   * by merkleGolden.test.ts as well. FIXTURE_ADDRESS_A, FIXTURE_AMOUNT_A, and
+   * GOLDEN are declared at module scope above.
+   */
+
+  it('succeeds silently when expectedRoot matches the proof', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it('throws SplitStreamError when the proof does not match the expectedRoot', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // Wrong root (all-zero) — proof is correct but root is wrong
+    const wrongRoot = '00'.repeat(32);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: wrongRoot,
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: wrongRoot,
+      }),
+    ).rejects.toThrow(/proof verification failed/);
+  });
+
+  it('throws SplitStreamError when the amount is wrong (leaf mismatch)', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // Correct root but wrong amount → leaf is wrong → proof cannot match
+    const wrongAmount = FIXTURE_AMOUNT_A + 1n;
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, wrongAmount, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, wrongAmount, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).rejects.toThrow(/proof verification failed/);
+  });
+
+  it('throws SplitStreamError when expectedRoot is not valid hex', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: 'not-a-root',
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: 'not-a-root',
+      }),
+    ).rejects.toThrow(/expectedRoot must be a 32-byte hex/);
+  });
+
+  it('skips verification when expectedRoot is omitted (backward compatible)', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // No expectedRoot — no verification, should not throw
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, ['00'.repeat(32)]),
+    ).resolves.toBeDefined();
   });
 });
 
@@ -865,6 +1114,101 @@ describe('submitSigned', () => {
   it('rejects an envelope that is not a valid transaction', async () => {
     const subject = client({});
     await expect(subject.submitSigned('not-xdr')).rejects.toThrow(/could not decode/);
+  });
+});
+
+describe('network passphrase verification', () => {
+  it('checks getNetwork once and caches across concurrent and sequential calls', async () => {
+    const getNetwork = vi.fn(async () => ({
+      passphrase: Networks.TESTNET,
+      protocolVersion: '22',
+    }));
+    const simulateTransaction = vi.fn(async () =>
+      simulationSuccess(nativeToScVal(100n, { type: 'i128' })),
+    );
+    const getAccount = vi.fn(async () => new Account(CONTRIBUTOR, '1'));
+
+    const subject = client({ getNetwork, simulateTransaction, getAccount });
+
+    await Promise.all([subject.getBalance(CONTRIBUTOR), subject.getReserveBalance()]);
+    await subject.buildWithdrawTx(CONTRIBUTOR);
+
+    expect(getNetwork).toHaveBeenCalledTimes(1);
+    expect(simulateTransaction).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails before simulateTransaction or getAccount when RPC passphrase differs', async () => {
+    const simulateTransaction = vi.fn();
+    const getAccount = vi.fn();
+    const subject = client({
+      getNetwork: async () => ({
+        passphrase: Networks.PUBLIC,
+        protocolVersion: '22',
+      }),
+      simulateTransaction,
+      getAccount,
+    });
+
+    await expect(subject.getBalance(CONTRIBUTOR)).rejects.toThrow(SplitStreamError);
+    await expect(subject.getBalance(CONTRIBUTOR)).rejects.toThrow(
+      new RegExp(`${Networks.TESTNET}.*${Networks.PUBLIC}`),
+    );
+    await expect(subject.buildWithdrawTx(CONTRIBUTOR)).rejects.toThrow(/network passphrase mismatch/);
+
+    expect(simulateTransaction).not.toHaveBeenCalled();
+    expect(getAccount).not.toHaveBeenCalled();
+  });
+
+  it('fails before sendTransaction when submitSigned encounters a passphrase mismatch', async () => {
+    const sendTransaction = vi.fn();
+    const subject = client({
+      getNetwork: async () => ({
+        passphrase: Networks.PUBLIC,
+        protocolVersion: '22',
+      }),
+      sendTransaction,
+    });
+
+    await expect(subject.submitSigned(signedEnvelopeXdr())).rejects.toThrow(
+      /network passphrase mismatch/,
+    );
+    expect(sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('surfaces getNetwork failures and retries on subsequent calls', async () => {
+    const getNetwork = vi
+      .fn<rpc.Server['getNetwork']>()
+      .mockRejectedValueOnce(new Error('RPC unreachable'))
+      .mockResolvedValueOnce({ passphrase: Networks.TESTNET, protocolVersion: '22' });
+    const subject = client({
+      getNetwork,
+      simulateTransaction: async () => simulationSuccess(nativeToScVal(7, { type: 'u32' })),
+    });
+
+    await expect(subject.getTokenDecimals()).rejects.toThrow(/verifying RPC network passphrase/);
+    await expect(subject.getTokenDecimals()).resolves.toBe(7);
+    expect(getNetwork).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an empty passphrase from getNetwork', async () => {
+    const subject = client({
+      getNetwork: async () => ({ passphrase: '', protocolVersion: '22' }),
+    });
+    await expect(subject.verifyNetwork()).rejects.toThrow(/did not report a network passphrase/);
+  });
+
+  it('skips getNetwork when verifyNetwork is false', async () => {
+    const getNetwork = vi.fn();
+    const subject = client(
+      {
+        getNetwork,
+        simulateTransaction: async () => simulationSuccess(nativeToScVal(7, { type: 'u32' })),
+      },
+      { verifyNetwork: false },
+    );
+
+    await expect(subject.getTokenDecimals()).resolves.toBe(7);
+    expect(getNetwork).not.toHaveBeenCalled();
   });
 });
 

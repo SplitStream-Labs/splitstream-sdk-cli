@@ -103,6 +103,7 @@ liabilities, and shows `get_available_funds` (the sweepable surplus).
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 Cycle ranges are anchored on the highest cycle id that has a manifest in
 `manifests/`, so discovering recent cycles needs no extra contract call. A
@@ -122,6 +123,9 @@ transactions.
 | `--ref <ref>` | `main` | Git ref to read manifests from |
 | `--contributor <address\|handle>` | signing wallet | Who is claiming |
 | `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
+| `-y, --yes` | off | Skip the confirmation prompt |
+| `--force` | off | Proceed despite a root or total mismatch, or an open challenge window |
+| `-y, --yes` | off | Skip both confirmations and withdraw after claiming |
 | `--dry-run` | off | Run preflight checks and print the plan without building, signing or submitting transactions |
 | `-y, --yes` | off | Skip the confirmation prompt |
 | `--force` | off | Proceed despite a root mismatch or an open challenge window |
@@ -131,6 +135,7 @@ transactions.
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 `--wallet` accepts only `local` or `hardware`. Without it you are prompted.
 `--contributor` takes an address or a GitHub handle; without it the claimant is
@@ -162,10 +167,15 @@ Generates the per-cycle markdown transparency report.
 | `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
 | `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
 | `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+| `--skip-network-check` | off | Skip verifying `SPLITSTREAM_NETWORK_PASSPHRASE` against RPC `getNetwork()` |
 
 `--concurrency` bounds the in-flight contract reads used to check each
 contributor's claim status; a value outside 1–20 is rejected before the run.
 
+The cycle summary includes when and from where the manifest was loaded, the
+root check against the vault (stating when the on-chain root was challenged and
+replaced), and the claim counts and root status reported from the structured
+run result.
 ## `splitstream verify`
 
 Validates a manifest offline, including its arithmetic and a locally

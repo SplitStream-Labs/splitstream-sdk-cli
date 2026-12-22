@@ -30,6 +30,7 @@ describe('contract entrypoint names', () => {
     expect(TOKEN_METHODS).toStrictEqual({
       balance: 'balance',
       decimals: 'decimals',
+      symbol: 'symbol',
     });
   });
 
@@ -67,6 +68,7 @@ function invocationOf(tx: Transaction): Invocation {
 function recordingClient(retval: xdr.ScVal): { subject: SplitStreamClient; calls: Invocation[] } {
   const calls: Invocation[] = [];
   const server = {
+    getNetwork: async () => ({ passphrase: Networks.TESTNET, protocolVersion: '22' }),
     getAccount: async () => new Account(CONTRIBUTOR, '1'),
     simulateTransaction: async (tx: Transaction) => {
       calls.push(invocationOf(tx));
@@ -109,6 +111,7 @@ describe('client methods invoke the pinned entrypoints', () => {
     { name: 'getVestingReserved', run: (c) => c.getVestingReserved(), retval: i128, expected: { contract: VAULT_ID, method: VAULT_METHODS.getVestingReserved } },
     { name: 'getAvailableFunds', run: (c) => c.getAvailableFunds(), retval: i128, expected: { contract: VAULT_ID, method: VAULT_METHODS.getAvailableFunds } },
     { name: 'getTokenDecimals', run: (c) => c.getTokenDecimals(), retval: nativeToScVal(7, { type: 'u32' }), expected: { contract: TOKEN_ID, method: TOKEN_METHODS.decimals } },
+    { name: 'getTokenSymbol', run: (c) => c.getTokenSymbol(), retval: nativeToScVal('USDC', { type: 'string' }), expected: { contract: TOKEN_ID, method: TOKEN_METHODS.symbol } },
     { name: 'getReserveBalance', run: (c) => c.getReserveBalance(), retval: i128, expected: { contract: TOKEN_ID, method: TOKEN_METHODS.balance } },
     { name: 'buildClaimTx', run: (c) => c.buildClaimTx(CONTRIBUTOR, 1, 1n, ['00'.repeat(32)]), retval: xdr.ScVal.scvVoid(), expected: { contract: VAULT_ID, method: VAULT_METHODS.creditClaim } },
     { name: 'buildWithdrawTx', run: (c) => c.buildWithdrawTx(CONTRIBUTOR), retval: xdr.ScVal.scvVoid(), expected: { contract: VAULT_ID, method: VAULT_METHODS.withdraw } },
