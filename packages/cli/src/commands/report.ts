@@ -3,15 +3,16 @@ import type { Command } from 'commander';
 
 import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
-import { parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
 import {
   DEFAULT_REPORT_PATH,
   describeRootStatus,
   generateReport,
+  summarizeReport,
   writeReport,
   type ReportEntry,
+  type ReportSummary,
 } from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
@@ -56,13 +57,17 @@ function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required to generate a report');
   }
-  return parseCycleIdArg(value);
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
+  }
+  return parsed;
 }
 
 export async function runReport(
   flags: ReportFlags,
   deps: ReportDependencies = {},
-): Promise<{ path: string | null; content: string }> {
+): Promise<{ path: string | null; content: string; summary: ReportSummary }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
     ...(flags.configPath ? { configPath: flags.configPath } : {}),
@@ -116,7 +121,7 @@ export async function runReport(
     ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
   });
   process.stdout.write(note(`Root check: ${rootStatus.summary}.\n`));
-  if (rootStatus.summary.startsWith('MISMATCH')) {
+  if (rootStatus.kind === 'mismatch' || rootStatus.kind === 'unposted') {
     process.stdout.write(
       warn(
         'the manifest does not match the vault; the report records this mismatch and the numbers ' +
@@ -165,15 +170,16 @@ export async function runReport(
     accountExplorerUrl: explorerContractUrl(chain.networkPassphrase, chain.vaultContractId),
     cycleInfo,
     ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
+    manifestSource: loaded.source,
+    manifestGeneratedAt: loaded.manifest.generatedAt,
   });
 
-  if (flags.stdout === true) {
-    return { path: null, content };
+  const path = flags.stdout === true ? null : (flags.out ?? DEFAULT_REPORT_PATH);
+  const summary = summarizeReport({ entries, rootStatus: rootStatus.kind, path });
+  if (path !== null) {
+    writeReport(path, content);
   }
-
-  const path = flags.out ?? DEFAULT_REPORT_PATH;
-  writeReport(path, content);
-  return { path, content };
+  return { path, content, summary };
 }
 
 /** Registers `splitstream report`. */
@@ -204,9 +210,10 @@ export function registerReportCommand(program: Command): void {
         process.stdout.write(result.content);
         return;
       }
-      const claimed = result.content.split('\n').filter((line) => line.endsWith('| yes |')).length;
       process.stdout.write(`\n${heading('Report written')}\n`);
-      process.stdout.write(`  path: ${result.path}\n`);
-      process.stdout.write(`  contributors marked claimed: ${claimed}\n`);
+      process.stdout.write(`  path: ${result.summary.path}\n`);
+      process.stdout.write(`  contributors: ${result.summary.total}\n`);
+      process.stdout.write(`  contributors marked claimed: ${result.summary.claimed}\n`);
+      process.stdout.write(`  root status: ${result.summary.rootStatus}\n`);
     });
 }
