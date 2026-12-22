@@ -168,10 +168,10 @@ describe('integer encoding', () => {
 
   it('u64ToScVal rejects out-of-range bigints', () => {
     expect(() => u64ToScVal(-1n)).toThrow(SplitStreamError);
-    expect(() => u64ToScVal(-1n)).toThrow(/\[0, 2\^64/);
+    expect(() => u64ToScVal(-1n)).toThrow(/unsigned 64-bit/);
 
     expect(() => u64ToScVal(2n ** 64n)).toThrow(SplitStreamError);
-    expect(() => u64ToScVal(2n ** 64n)).toThrow(/\[0, 2\^64/);
+    expect(() => u64ToScVal(2n ** 64n)).toThrow(/unsigned 64-bit/);
   });
 
   it('u64ToScVal accepts the full valid range boundaries', () => {
