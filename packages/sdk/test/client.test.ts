@@ -17,6 +17,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  ManifestParseError,
   SplitStreamClient,
   SplitStreamError,
   TOKEN_METHODS,
@@ -67,6 +68,21 @@ type ServerStub = {
   sendTransaction?: rpc.Server['sendTransaction'];
   getTransaction?: rpc.Server['getTransaction'];
 };
+
+function expectOnChainDecodeError(
+  error: unknown,
+  message: string,
+  parseMessage: string,
+): void {
+  expect(error).toBeInstanceOf(SplitStreamError);
+  expect(error).toMatchObject({
+    name: 'SplitStreamError',
+    message,
+    details: parseMessage,
+  });
+  expect((error as SplitStreamError).cause).toBeInstanceOf(ManifestParseError);
+  expect((error as SplitStreamError).cause).toMatchObject({ message: parseMessage });
+}
 
 function fakeServer(stub: ServerStub): rpc.Server {
   return stub as unknown as rpc.Server;
@@ -470,6 +486,20 @@ describe('read methods', () => {
     await expect(subject.getCycleRoot(3)).resolves.toBe('07'.repeat(32));
   });
 
+  it('wraps malformed get_cycle_info data as a SplitStreamError with its parse cause', async () => {
+    const subject = client({
+      simulateTransaction: async () =>
+        simulationSuccess(cycleInfoScVal({ root: new Uint8Array([1]) })),
+    });
+    const error = await subject.getCycleInfo(3).catch((caught: unknown) => caught);
+
+    expectOnChainDecodeError(
+      error,
+      'Failed to decode on-chain get_cycle_info response for cycle 3',
+      'get_cycle_info returned a root that is not 32 bytes of hex',
+    );
+  });
+
   it('decodes claim status', async () => {
     const subject = client({
       simulateTransaction: async () => simulationSuccess(nativeToScVal(true, { type: 'bool' })),
@@ -552,6 +582,41 @@ describe('read methods', () => {
       startLedger: 10,
       durationLedgers: 100,
     });
+  });
+
+  it('wraps malformed get_vesting data as a SplitStreamError with its parse cause', async () => {
+    const retval = xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol('total'),
+        val: nativeToScVal('not-an-integer'),
+      }),
+    ]);
+    const subject = client({
+      simulateTransaction: async () => simulationSuccess(retval),
+    });
+    const error = await subject.getVesting(CONTRIBUTOR).catch((caught: unknown) => caught);
+
+    expectOnChainDecodeError(
+      error,
+      `Failed to decode on-chain get_vesting response for ${CONTRIBUTOR}`,
+      'vesting.total must be an integer string of base units, received "not-an-integer"',
+    );
+  });
+
+  it('keeps RPC failures on the existing read error path', async () => {
+    const subject = client({
+      simulateTransaction: async () => {
+        throw new Error('connection reset');
+      },
+    });
+    const error = await subject.getCycleInfo(3).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SplitStreamError);
+    if (!(error instanceof SplitStreamError)) throw new Error('expected SplitStreamError');
+    expect(error.message).toBe('reading cycle 3 info: connection reset');
+    expect(error.details).toBe('connection reset');
+    expect(error.message).not.toContain('decode');
+    expect(error.cause).toBeUndefined();
   });
 
   it('reads token decimals and the vault reserve from the token contract', async () => {
