@@ -1,5 +1,48 @@
 import { StrKey } from '@stellar/stellar-sdk';
 
+import { SplitStreamError } from './errors.js';
+
+/** Largest value a Soroban `u64` can hold. */
+export const U64_MAX = 0xffff_ffff_ffff_ffffn;
+
+/**
+ * A cycle id. Cycle ids are `u64` on-chain. A JS `number` is accepted for
+ * convenience but must be a safe integer, so ids above
+ * `Number.MAX_SAFE_INTEGER` must be passed as a `bigint`.
+ */
+export type CycleId = number | bigint;
+
+/**
+ * Validates a cycle id (or any `u64`) and returns it as a `bigint`.
+ *
+ * Rejecting unsafe numbers is the point: `Number` silently rounds above
+ * `2^53 - 1`, which would encode a different cycle than the caller asked for.
+ *
+ * @param value - cycle id as a number or bigint
+ * @param what - field name used in error messages
+ */
+export function normalizeCycleId(value: unknown, what = 'cycleId'): bigint {
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > U64_MAX) {
+      throw new SplitStreamError(`expected ${what} to be an unsigned 64-bit integer, received ${value.toString()}`);
+    }
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new SplitStreamError(
+        `expected ${what} to be a safe integer or a bigint; ${String(value)} is outside the safe integer range. ` +
+          'Pass the value as a bigint when it exceeds Number.MAX_SAFE_INTEGER.',
+      );
+    }
+    if (value < 0) {
+      throw new SplitStreamError(`expected ${what} to be an unsigned 64-bit integer, received ${value}`);
+    }
+    return BigInt(value);
+  }
+  throw new SplitStreamError(`expected ${what} to be a number or bigint, received ${typeof value}`);
+}
+
 /**
  * Shared data shapes.
  *
@@ -60,7 +103,7 @@ export interface ManifestEntry {
 
 /** A parsed, validated cycle manifest. */
 export interface Manifest {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly generatedAt: string;
   /** Total amount funded into the cycle pool, in base units. */
   readonly poolAmount: bigint;
@@ -84,8 +127,8 @@ export const CLAIM_CHALLENGE_WINDOW_SECS = 86_400n;
  * and the first successful claim sets `claimsStarted`, which finalizes it.
  */
 export interface CycleInfo {
-  /** Cycle id the record was read for. */
-  readonly cycleId: number;
+  /** Cycle id the record was read for, in the representation it was requested. */
+  readonly cycleId: CycleId;
   /** Merkle root for the cycle, lowercase hex. */
   readonly root: string;
   /** Total amount the manifest allocates for this cycle, in base units. */
@@ -120,7 +163,8 @@ export function isClaimWindowOpen(
  * Accepts the map/struct form Soroban decodes contract types into (snake_case
  * or camelCase keys), and returns `null` for a cycle that has not been posted.
  */
-export function parseCycleInfo(value: unknown, cycleId: number): CycleInfo | null {
+export function parseCycleInfo(value: unknown, cycleId: CycleId): CycleInfo | null {
+  normalizeCycleId(cycleId);
   if (value === null || value === undefined) return null;
 
   if (value instanceof Map) {
@@ -205,6 +249,20 @@ export function isValidContractId(value: string): boolean {
   return typeof value === 'string' && StrKey.isValidContract(value);
 }
 
+/** True when `value` is an absolute `http://` or `https://` URL. */
+export function isValidRpcUrl(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed === '') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+}
+
 function asRecord(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new ManifestParseError(`${what} must be a JSON object`);
@@ -250,6 +308,44 @@ function asInteger(value: unknown, what: string): number {
       throw new ManifestParseError(`${what} is out of range: ${value}`);
     }
     return parsed;
+  }
+  throw new ManifestParseError(`${what} must be an integer, received ${JSON.stringify(value)}`);
+}
+
+/**
+ * Parses a cycle id without losing precision. Safe values come back as a
+ * `number` (the historical shape); larger `u64`s come back as a `bigint`.
+ */
+function asCycleId(value: unknown, what: string): CycleId {
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > U64_MAX) {
+      throw new ManifestParseError(`${what} must be a u64, received ${value.toString()}`);
+    }
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new ManifestParseError(
+        `${what} must be encoded as a string or bigint; the number ${String(value)} exceeds the safe integer range`,
+      );
+    }
+    if (value < 0) {
+      throw new ManifestParseError(`${what} must not be negative`);
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new ManifestParseError(
+        `${what} must be a non-negative integer, received ${JSON.stringify(value)}`,
+      );
+    }
+    const parsed = BigInt(trimmed);
+    if (parsed > U64_MAX) {
+      throw new ManifestParseError(`${what} must be a u64, received ${value}`);
+    }
+    return parsed <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed) : parsed;
   }
   throw new ManifestParseError(`${what} must be an integer, received ${JSON.stringify(value)}`);
 }
@@ -350,7 +446,7 @@ export function parseManifest(raw: unknown): Manifest {
     dustValue === undefined ? 0n : asBigIntAmount(dustValue, 'manifest.dustRemainder');
 
   return {
-    cycleId: asInteger(cycleValue, 'manifest.cycleId'),
+    cycleId: asCycleId(cycleValue, 'manifest.cycleId'),
     generatedAt: generatedAtValue === undefined ? '' : String(generatedAtValue),
     poolAmount: asBigIntAmount(poolValue, 'manifest.poolAmount'),
     totalIssuesClosed,

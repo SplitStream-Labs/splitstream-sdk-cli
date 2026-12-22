@@ -5,6 +5,7 @@ import {
   isValidStellarAddress,
   parseTokenAmount,
   truncateAddress,
+  type CycleId,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 import chalk from 'chalk';
@@ -22,6 +23,7 @@ import {
   type EstimatedAllocation,
   type MergedPullRequest,
 } from '../contributions.js';
+import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { ManifestNotFoundError, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 
@@ -53,6 +55,7 @@ export interface SimulateFlags {
   json?: boolean;
   explain?: boolean;
   verbose?: boolean;
+  configPath?: string;
 }
 
 export interface PullRequestProvenance {
@@ -72,7 +75,7 @@ export interface ContributorProvenance {
 /** The full result of a dry run, independent of any I/O. */
 export interface SimulationResult {
   readonly repos: readonly string[];
-  readonly cycleId: number | null;
+  readonly cycleId: CycleId | null;
   readonly poolAmount: bigint;
   readonly tokenDecimals: number;
   readonly totalIssuesClosed: number;
@@ -93,7 +96,7 @@ export function buildSimulation(input: {
   pullRequests: readonly MergedPullRequest[];
   poolAmount: bigint;
   tokenDecimals: number;
-  cycleId: number | null;
+  cycleId: CycleId | null;
   since?: string;
   addressByHandle?: Readonly<Record<string, string>>;
   recordsPerContributor?: boolean;
@@ -241,8 +244,9 @@ function requestedRepos(flags: SimulateFlags): string[] {
  */
 export async function resolveSince(
   flags: SimulateFlags,
-  cycleId: number | null,
+  cycleId: CycleId | null,
   repos: readonly string[],
+  githubToken?: string,
 ): Promise<string | undefined> {
   if (flags.since !== undefined) {
     if (Number.isNaN(Date.parse(flags.since))) {
@@ -250,12 +254,13 @@ export async function resolveSince(
     }
     return flags.since;
   }
-  if (cycleId === null || cycleId <= 0) return undefined;
+  if (cycleId === null || BigInt(cycleId) <= 0n) return undefined;
   try {
     const previous = await loadManifest({
-      cycleId: cycleId - 1,
+      cycleId: cycleIdFromBigInt(BigInt(cycleId) - 1n),
       ...(repos[0] ? { repo: repos[0] } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
+      ...(githubToken ? { githubToken } : {}),
     });
     return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
   } catch (error) {
@@ -326,18 +331,17 @@ export function assertManifestMatchesCycle(
 }
 
 export async function runSimulate(flags: SimulateFlags): Promise<SimulationResult> {
-  const config = loadConfig({ verbose: flags.verbose === true });
+  const config = loadConfig({
+    verbose: flags.verbose === true,
+    ...(flags.configPath ? { configPath: flags.configPath } : {}),
+  });
   const repos = requestedRepos(flags);
 
-  let cycleId: number | null = null;
+  let cycleId: CycleId | null = null;
   let poolAmount: bigint | null = null;
 
   if (flags.cycle !== undefined) {
-    const parsed = Number.parseInt(flags.cycle, 10);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      throw new Error(`--cycle must be a non-negative integer, received "${flags.cycle}"`);
-    }
-    cycleId = parsed;
+    cycleId = parseCycleIdArg(flags.cycle);
   }
 
   // A manifest supplies the cycle id and pool. It never supplies token
@@ -349,6 +353,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
         ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
         ...(repos[0] ? { repo: repos[0] } : {}),
         ...(flags.ref ? { gitRef: flags.ref } : {}),
+        ...(config.githubToken ? { githubToken: config.githubToken } : {}),
       });
       if (flags.manifest) {
         assertManifestMatchesCycle(cycleId, loaded.manifest.cycleId, loaded.source);
@@ -375,7 +380,7 @@ export async function runSimulate(flags: SimulateFlags): Promise<SimulationResul
     );
   }
 
-  const since = await resolveSince(flags, cycleId, repos);
+  const since = await resolveSince(flags, cycleId, repos, config.githubToken);
   const maxPrs = parsePositiveInt(flags.maxPrs, '--max-prs') ?? 300;
 
   const pullRequests = await fetchMergedPullRequests({
@@ -509,8 +514,13 @@ export function registerSimulateCommand(program: Command): void {
     .option('--max-prs <n>', 'maximum number of merged pull requests to consider', '300')
     .option('--json', 'print the result as JSON instead of a table')
     .option('--explain', 'print JSON with contributor and pull request provenance')
-    .action(async (options: SimulateFlags) => {
-      const result = await runSimulate(options);
+    .action(async (options: SimulateFlags, command: Command) => {
+      const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const result = await runSimulate({
+        ...options,
+        ...(globals.config ? { configPath: globals.config } : {}),
+        ...(globals.verbose === true ? { verbose: true } : {}),
+      });
       if (options.json || options.explain) {
         process.stdout.write(`${serializeSimulation(result)}\n`);
         return;
@@ -524,7 +534,7 @@ export function serializeSimulation(result: SimulationResult): string {
   return JSON.stringify(
     {
       repos: result.repos,
-      cycleId: result.cycleId,
+      cycleId: result.cycleId === null ? null : cycleIdToJson(result.cycleId),
       poolAmount: result.poolAmount.toString(),
       tokenDecimals: result.tokenDecimals,
       totalIssuesClosed: result.totalIssuesClosed,
