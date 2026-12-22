@@ -17,6 +17,7 @@ const EXPECTED_EXPORTS = [
   'findManifestEntry',
   'isClaimWindowOpen',
   'isValidContractId',
+  'isValidRpcUrl',
   'isValidStellarAddress',
   'normalizeCycleId',
   'parseCycleInfo',
@@ -46,6 +47,7 @@ const EXPECTED_EXPORTS = [
   'hashPair',
   'manifestToLeafInputs',
   'merkleLeaf',
+  'merkleProofAtIndex',
   'merkleProofForLeaf',
   'verifyMerkleProof',
   // xdr
@@ -59,6 +61,7 @@ const EXPECTED_EXPORTS = [
   'scValToBool',
   'scValToHexOrNull',
   'scValToNativeValue',
+  'scValToString',
   'u32ToScVal',
   'u64ToScVal',
   'xdr',

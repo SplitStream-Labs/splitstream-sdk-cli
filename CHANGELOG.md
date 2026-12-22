@@ -15,6 +15,20 @@ both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`addressToScVal` validates the address first.** It accepts only a Stellar
+  account (`G...`) or contract (`C...`) address and throws a `SplitStreamError`
+  naming the argument for anything else: a typo, a bad checksum, or the wrong
+  kind of key such as a muxed `M...` account. Before, these failed inside
+  stellar-sdk at encode time, or were encoded when stellar-sdk accepted them. A
+  secret seed passed by mistake is never echoed in the message. An optional
+  second argument sets the argument name; the client passes `contributor` and
+  `vaultContractId`.
+- **Merkle proofs are built by leaf position.** `buildClaimProof` takes the
+  contributor's position from an address index recorded while the tree is
+  built, instead of scanning the leaves twice and matching leaf bytes.
+  `merkleProofForLeaf` keeps its signature and now looks the leaf up in a
+  per-tree index, built once, instead of a linear scan; with a repeated hash it
+  still proves the first position.
 - **`verifyMerkleProof` checks hash lengths.** The leaf, every proof element and
   the root must each be 32 bytes, or it throws a `SplitStreamError` naming the
   value. Before, a malformed proof could verify locally and then fail on-chain.
@@ -27,6 +41,10 @@ both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `merkleProofAtIndex(tree, index)` builds the proof for the leaf at a given
+  position. It depends only on the position, so it stays correct when two
+  leaves hash the same, and throws a `SplitStreamError` for an index outside the
+  tree.
 - `CycleId`, `U64_MAX` and `normalizeCycleId` are exported from the SDK. The
   CLI parses `--cycle` as a full `u64` and prints a large id as a decimal
   string in JSON output.
