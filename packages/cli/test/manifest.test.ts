@@ -295,6 +295,8 @@ describe('loadManifest cycleId validation', () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+});
+
 describe('loadManifest remote timeout', () => {
   it('times out a fetch that never resolves, aborts its signal, and names the timeout and URL', async () => {
     vi.useFakeTimers();
