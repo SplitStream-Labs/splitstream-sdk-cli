@@ -65,7 +65,7 @@ closed, estimates the pro-rata payout, and estimates the cost of the eventual
 | `--since <iso>` | previous cycle manifest | Cycle window lower bound, ISO 8601 |
 | `--pool <amount>` | manifest | Pool size in whole tokens; overrides the manifest |
 | `--decimals <n>` | `7` | Token decimals for display and `--pool` parsing, 0–38 |
-| `--map <path>` | — | JSON map of GitHub handle → Stellar address |
+| `--map <path>` | — | JSON map of GitHub handle → Stellar address; keys are normalized (case, `@`, whitespace) and addresses validated |
 | `--max-prs <n>` | `300` | Maximum merged pull requests to consider |
 | `--json` | off | Print the result as JSON instead of a table |
 | `--explain` | off | Print JSON with per-contributor PR and closing-issue provenance |
