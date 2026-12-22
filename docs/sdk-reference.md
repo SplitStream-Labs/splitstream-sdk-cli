@@ -36,6 +36,7 @@ const client = new SplitStreamClient({
 | `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `simulationSource` | no | `G...` account used as the source for read simulations; default all-zero account |
 | `transactionTimeoutSecs` | no | Transaction validity window (seconds) passed to `TransactionBuilder.setTimeout`; must be a positive integer; default `30` |
 | `verifyNetwork` | no | Verify `networkPassphrase` against the RPC server's `getNetwork()` before the first chain call; default `true` |
 | `submitRetryAttempts` | no | Submission attempts, including the first; default `3` |
@@ -72,7 +73,11 @@ fails immediately rather than at the first call.
 ### Read methods
 
 Reads run a read-only simulation and decode the return value. They never need a
-funded account.
+funded account. Each simulation transaction uses `simulationSource` as its
+source; it defaults to the all-zero Stellar account. Set `simulationSource` to a
+valid `G...` account when a read must be simulated from a specific source or
+matched to the source the application uses. `build*` methods are unaffected and
+continue to use the contributor's account.
 
 | Method | Returns |
 | --- | --- |

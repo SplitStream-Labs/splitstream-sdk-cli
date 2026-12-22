@@ -7,12 +7,12 @@ import {
   Operation,
   SorobanDataBuilder,
   StrKey,
+  Transaction,
   TransactionBuilder,
   nativeToScVal,
   rpc,
   xdr,
   type FeeBumpTransaction,
-  type Transaction,
 } from '@stellar/stellar-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +51,7 @@ interface TestConfig {
   networkPassphrase: string;
   vaultContractId: string;
   tokenContractId: string;
+  simulationSource?: string;
 }
 
 const CONFIG: TestConfig = {
@@ -366,6 +367,12 @@ describe('SplitStreamClient constructor', () => {
     ).not.toThrow();
   });
 
+  it('rejects a malformed simulation source', () => {
+    expect(() => client({}, { simulationSource: '' })).toThrow(SplitStreamError);
+    expect(() => client({}, { simulationSource: 'not-an-address' })).toThrow(/simulationSource/);
+    expect(() => client({}, { simulationSource: VAULT_ID })).toThrow(/simulationSource/);
+  });
+
   it('defaults transactionTimeoutSecs to 30 and rejects invalid values', () => {
     expect(client({}).transactionTimeoutSecs).toBe(30);
     expect(client({}, { transactionTimeoutSecs: 120 }).transactionTimeoutSecs).toBe(120);
@@ -444,6 +451,39 @@ describe('SplitStreamClient constructor', () => {
     expect(() =>
       client({}, { submitRetryAttempts: 1, submitRetryBaseDelayMs: 1, submitRetryMaxDelayMs: 2 }),
     ).not.toThrow();
+  });
+});
+
+describe('simulation source', () => {
+  it('defaults to the all-zero account in the built simulation transaction', async () => {
+    let source: string | undefined;
+    const subject = client({
+      simulateTransaction: async (tx) => {
+        if (!(tx instanceof Transaction)) throw new Error('expected a transaction');
+        source = tx.source;
+        return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+      },
+    });
+    await subject.getBalance(CONTRIBUTOR);
+    expect(source).toBe(StrKey.encodeEd25519PublicKey(new Uint8Array(32)));
+  });
+
+  it('uses a custom simulation source in the built simulation transaction', async () => {
+    const simulationSource = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 11)).publicKey();
+    const sources: string[] = [];
+    const subject = client(
+      {
+        simulateTransaction: async (tx) => {
+          if (!(tx instanceof Transaction)) throw new Error('expected a transaction');
+          sources.push(tx.source);
+          return simulationSuccess(nativeToScVal(1n, { type: 'i128' }));
+        },
+      },
+      { simulationSource },
+    );
+    await subject.getBalance(CONTRIBUTOR);
+    await subject.getTotalCredited();
+    expect(sources).toEqual([simulationSource, simulationSource]);
   });
 });
 
