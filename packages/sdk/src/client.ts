@@ -767,7 +767,7 @@ export class SplitStreamClient {
       }
 
       if (response.status === rpc.Api.GetTransactionStatus.FAILED) {
-        const code = findContractErrorCode(response.diagnosticEventsXdr);
+        const code = findContractErrorCode(response.diagnosticEventsXdr, this.vaultContractId);
         if (code !== null) {
           throw contractError(code, `transaction ${hash}`, safeToXdr(response.resultXdr));
         }
@@ -810,7 +810,7 @@ export class SplitStreamClient {
         if (sent.status === 'TRY_AGAIN_LATER') {
           lastResponse = sent;
         } else if (sent.status === 'ERROR') {
-          const code = findContractErrorCode(sent.diagnosticEvents);
+          const code = findContractErrorCode(sent.diagnosticEvents, this.vaultContractId);
           if (code !== null) {
             throw contractError(code, 'submission', safeToXdr(sent.errorResult));
           }
