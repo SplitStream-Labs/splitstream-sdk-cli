@@ -61,6 +61,12 @@ export function u32ToScVal(value: number): xdr.ScVal {
 /**
  * Encodes a `u64` argument. Cycle ids are `u64` in splitstream-core, not `u32`:
  * encoding them as u32 produces a type mismatch at simulation time.
+ *
+ * Runtime type checking is strict: only `number` and `bigint` are accepted.
+ * - A `number` must be a safe integer (no floats, no NaN, no Infinity).
+ * - A `bigint` must fit in the unsigned 64-bit range [0, 2^64 - 1].
+ * Passing `null`, `undefined`, a string, or any other type throws immediately
+ * rather than silently encoding 0n or an unexpected value.
  */
 export function u64ToScVal(value: number | bigint): xdr.ScVal {
   return nativeToScVal(normalizeCycleId(value, 'u64'), { type: 'u64' });
