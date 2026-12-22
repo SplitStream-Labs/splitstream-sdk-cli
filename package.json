@@ -17,10 +17,12 @@
     "test": "npm run test -w @splitstream/sdk && npm run test -w splitstream-cli",
     "test:coverage": "npm run test:coverage -w @splitstream/sdk && npm run test:coverage -w splitstream-cli",
     "pack:check": "node scripts/check-tarballs.mjs",
+    "version:check": "node scripts/check-version-sync.mjs",
+    "audit:check": "node scripts/audit-gate.mjs",
     "clean": "npm run clean --workspaces --if-present"
   },
   "devDependencies": {
-    "@types/node": "^22.20.2",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^4.1.11",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"

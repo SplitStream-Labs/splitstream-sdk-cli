@@ -6,6 +6,7 @@ import {
   findManifestEntry,
   isClaimWindowOpen,
   isValidContractId,
+  isValidRpcUrl,
   isValidStellarAddress,
   parseCycleInfo,
   parseManifest,
@@ -119,6 +120,23 @@ describe('parseManifest', () => {
     expect(() => parseManifest({ ...RAW, cycleId: undefined })).toThrow(/cycleId/);
     expect(() => parseManifest('not an object')).toThrow(/must be a JSON object/);
   });
+
+  it('preserves a cycle id above Number.MAX_SAFE_INTEGER exactly', () => {
+    const manifest = parseManifest({ ...RAW, cycleId: '18446744073709551615' });
+    expect(manifest.cycleId).toBe(18_446_744_073_709_551_615n);
+
+    const small = parseManifest({ ...RAW, cycleId: '42' });
+    expect(small.cycleId).toBe(42);
+    expect(typeof small.cycleId).toBe('number');
+  });
+
+  it('rejects cycle ids that would lose precision or exceed u64', () => {
+    expect(() => parseManifest({ ...RAW, cycleId: Number.MAX_SAFE_INTEGER + 1 })).toThrow(
+      /safe integer/,
+    );
+    expect(() => parseManifest({ ...RAW, cycleId: '18446744073709551616' })).toThrow(/u64/);
+    expect(() => parseManifest({ ...RAW, cycleId: -1 })).toThrow(/negative/);
+  });
 });
 
 describe('findManifestEntry', () => {
@@ -148,6 +166,17 @@ describe('parseCycleInfo', () => {
   it('returns null for null and undefined (unposted cycle)', () => {
     expect(parseCycleInfo(null, 3)).toBeNull();
     expect(parseCycleInfo(undefined, 3)).toBeNull();
+  });
+
+  it('preserves a bigint cycle id exactly', () => {
+    const parsed = parseCycleInfo(validRecord(), 18_446_744_073_709_551_615n);
+    expect(parsed?.cycleId).toBe(18_446_744_073_709_551_615n);
+  });
+
+  it('rejects an unsafe number cycle id', () => {
+    expect(() => parseCycleInfo(validRecord(), Number.MAX_SAFE_INTEGER + 1)).toThrow(
+      /safe integer/,
+    );
   });
 
   it('parses a Map with snake_case keys and Uint8Array root', () => {
@@ -331,5 +360,17 @@ describe('address validators', () => {
   it('validates contract ids', () => {
     expect(isValidContractId('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC')).toBe(true);
     expect(isValidContractId(ADDRESS_A)).toBe(false);
+  });
+
+  it('validates RPC URLs as absolute http(s) URLs', () => {
+    expect(isValidRpcUrl('https://soroban-testnet.stellar.org')).toBe(true);
+    expect(isValidRpcUrl('http://localhost:8000/soroban/rpc')).toBe(true);
+    expect(isValidRpcUrl('  https://rpc.example.com/  ')).toBe(true);
+    expect(isValidRpcUrl('')).toBe(false);
+    expect(isValidRpcUrl('not-a-url')).toBe(false);
+    expect(isValidRpcUrl('/relative/path')).toBe(false);
+    expect(isValidRpcUrl('ftp://soroban-testnet.stellar.org')).toBe(false);
+    expect(isValidRpcUrl('ws://soroban-testnet.stellar.org')).toBe(false);
+    expect(isValidRpcUrl('javascript:alert(1)')).toBe(false);
   });
 });

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { isValidContractId } from '@splitstream/sdk';
+import { isValidContractId, isValidRpcUrl } from '@splitstream/sdk';
 import { Networks } from '@stellar/stellar-sdk';
 import { config as loadDotenv } from 'dotenv';
 
@@ -27,6 +27,8 @@ export interface CliConfig {
   githubToken?: string;
   /** Path of the config file that was loaded, when one was. */
   configPath?: string;
+  /** Skip checking SPLITSTREAM_NETWORK_PASSPHRASE against RPC `getNetwork()`. */
+  skipNetworkCheck: boolean;
   verbose: boolean;
 }
 
@@ -37,6 +39,7 @@ export interface CliConfigOverrides {
   vaultContractId?: string;
   tokenContractId?: string;
   configPath?: string;
+  skipNetworkCheck?: boolean;
   verbose?: boolean;
 }
 
@@ -57,6 +60,7 @@ interface ConfigFile {
   vaultContractId?: unknown;
   tokenContractId?: unknown;
   githubToken?: unknown;
+  skipNetworkCheck?: unknown;
   [key: string]: unknown;
 }
 
@@ -97,10 +101,24 @@ function localConfigPath(): string {
   return join(process.cwd(), 'splitstream.config.json');
 }
 
+function nonEmptyPath(value: string | undefined): string | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  return value;
+}
+
 function readConfigFile(explicitPath: string | undefined): { values: ConfigFile; path?: string } {
-  const candidates = explicitPath ? [explicitPath] : [process.env.SPLITSTREAM_CONFIG, localConfigPath(), defaultConfigPath()];
+  const explicit = nonEmptyPath(explicitPath);
+  const fromEnvironment = nonEmptyPath(process.env.SPLITSTREAM_CONFIG);
+  const requiredPath = explicit ?? fromEnvironment;
+  const candidates = requiredPath ? [requiredPath] : [localConfigPath(), defaultConfigPath()];
   for (const candidate of candidates) {
-    if (!candidate || !existsSync(candidate)) continue;
+    if (!existsSync(candidate)) {
+      if (requiredPath) {
+        const source = explicit ? 'configPath' : 'SPLITSTREAM_CONFIG';
+        throw new ConfigError(`${source} points to a config file that does not exist: ${candidate}`);
+      }
+      continue;
+    }
 
     let parsed: unknown;
     try {
@@ -147,6 +165,24 @@ function fileValue(values: ConfigFile, key: keyof ConfigFile): string | undefine
   return value.trim() === '' ? undefined : value.trim();
 }
 
+function fileBooleanValue(values: ConfigFile, key: keyof ConfigFile): boolean | undefined {
+  const value = values[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') {
+    throw new ConfigError(`config file field "${String(key)}" must be a boolean`);
+  }
+  return value;
+}
+
+function envBooleanValue(name: string): boolean | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === '1' || normalized === 'true') return true;
+  if (normalized === '0' || normalized === 'false') return false;
+  throw new ConfigError(`${name} must be "true", "false", "1", or "0", received "${raw.trim()}"`);
+}
+
 /**
  * Loads configuration in precedence order: CLI flags, then environment
  * variables, then the config file. `.env` is loaded first for local dev.
@@ -156,7 +192,16 @@ export function loadConfig(overrides: CliConfigOverrides = {}): CliConfig {
 
   const { values, path } = readConfigFile(overrides.configPath);
 
-  const config: CliConfig = { verbose: overrides.verbose === true };
+  const skipNetworkCheck =
+    overrides.skipNetworkCheck ??
+    envBooleanValue('SPLITSTREAM_SKIP_NETWORK_CHECK') ??
+    fileBooleanValue(values, 'skipNetworkCheck') ??
+    false;
+
+  const config: CliConfig = {
+    skipNetworkCheck,
+    verbose: overrides.verbose === true,
+  };
 
   const rpcUrl = firstDefined(overrides.rpcUrl, process.env.SPLITSTREAM_RPC_URL, fileValue(values, 'rpcUrl'));
   if (rpcUrl) config.rpcUrl = rpcUrl;
@@ -211,6 +256,12 @@ export function requireChainConfig(config: CliConfig): ChainConfig {
     throw new ConfigError(
       `this command needs the network configuration and it is not set: ${missing.join(', ')}.\n` +
         'Copy .env.example to .env and fill it in, or pass the values as flags.',
+    );
+  }
+
+  if (!isValidRpcUrl(config.rpcUrl as string)) {
+    throw new ConfigError(
+      `SPLITSTREAM_RPC_URL must be an absolute http(s) URL, received "${config.rpcUrl}"`,
     );
   }
 
