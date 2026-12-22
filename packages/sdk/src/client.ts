@@ -12,6 +12,7 @@ import {
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
 import {
   isValidRpcUrl,
+  ManifestParseError,
   normalizeCycleId,
   parseCycleInfo,
   parseVesting,
@@ -151,6 +152,19 @@ const RETRYABLE_TRANSPORT_PATTERN =
 
 const NON_RETRYABLE_TRANSPORT_PATTERN =
   /decode|deserializ|malform|invalid|validation|unauthori[sz]ed|forbidden|not found|certificate|signature/i;
+
+/** Converts malformed on-chain records into the SDK's public error type. */
+function decodeOnChain<T>(context: string, decode: () => T): T {
+  try {
+    return decode();
+  } catch (error) {
+    if (!(error instanceof ManifestParseError)) throw error;
+    throw new SplitStreamError(`Failed to decode on-chain ${context}`, {
+      details: error.message,
+      cause: error,
+    });
+  }
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
