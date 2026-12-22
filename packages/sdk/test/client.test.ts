@@ -483,7 +483,7 @@ describe('read methods', () => {
     expectOnChainDecodeError(
       error,
       'Failed to decode on-chain get_cycle_info response for cycle 3',
-      'root that is not 32 bytes of hex',
+      'get_cycle_info returned a root that is not 32 bytes of hex',
     );
   });
 
@@ -586,7 +586,7 @@ describe('read methods', () => {
     expectOnChainDecodeError(
       error,
       `Failed to decode on-chain get_vesting response for ${CONTRIBUTOR}`,
-      'vesting.total must be an integer string',
+      'vesting.total must be an integer string of base units, received "not-an-integer"',
     );
   });
 
