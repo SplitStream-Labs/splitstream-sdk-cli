@@ -56,6 +56,21 @@ type ServerStub = {
   getTransaction?: rpc.Server['getTransaction'];
 };
 
+function expectOnChainDecodeError(
+  error: unknown,
+  message: string,
+  parseMessage: string,
+): void {
+  expect(error).toBeInstanceOf(SplitStreamError);
+  expect(error).toMatchObject({
+    name: 'SplitStreamError',
+    message,
+    details: parseMessage,
+  });
+  expect((error as SplitStreamError).cause).toBeInstanceOf(ManifestParseError);
+  expect((error as SplitStreamError).cause).toMatchObject({ message: parseMessage });
+}
+
 function fakeServer(stub: ServerStub): rpc.Server {
   return stub as unknown as rpc.Server;
 }
