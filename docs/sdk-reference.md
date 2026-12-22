@@ -36,6 +36,13 @@ const client = new SplitStreamClient({
 | `serverOptions` | no | Options passed to `rpc.Server` when the client constructs its own server |
 | `pollIntervalMs` | no | Poll interval while waiting for a submitted transaction; default `2000` |
 | `pollTimeoutMs` | no | Give up after this long; default `60000` |
+| `transactionTimeoutSecs` | no | Transaction validity window (seconds) passed to `TransactionBuilder.setTimeout`; must be a positive integer; default `30` |
+| `verifyNetwork` | no | Verify `networkPassphrase` against the RPC server's `getNetwork()` before the first chain call; default `true` |
+| `submitRetryAttempts` | no | Submission attempts, including the first; default `3` |
+| `submitRetryBaseDelayMs` | no | Base delay for the bounded exponential backoff; default `500` |
+| `submitRetryMaxDelayMs` | no | Upper bound on any single retry delay; default `8000` |
+| `sleep` | no | Replace the retry timer (a test seam) |
+| `random` | no | Jitter source in `[0, 1]` (a test seam) |
 
 `serverOptions` has the installed Stellar SDK's `rpc.Server.Options` type. It
 accepts `headers` (`Record<string, string>`), `timeout` (whole milliseconds per
@@ -75,10 +82,12 @@ funded account.
 | `hasClaimed(cycleId, contributor)` | Whether that contributor has pulled that cycle |
 | `getVesting(contributor)` | `VestingInfo`, or `null` when there is no schedule |
 | `getTokenDecimals()` | Decimals read from the token contract |
+| `getTokenSymbol()` | Symbol read from the token contract (e.g. `USDC`) |
 | `getReserveBalance()` | The vault's total token balance, including liabilities |
 | `getTotalCredited()` | Sum of outstanding contributor pull-payment balances |
 | `getVestingReserved()` | Outstanding vesting liability (`sum(total - claimed)`) |
 | `getAvailableFunds()` | Tokens above liabilities — the most `execute_sweep` can move |
+| `verifyNetwork()` | Queries `getNetwork()` and throws if the RPC passphrase differs from `networkPassphrase` |
 
 `CycleInfo` mirrors the on-chain record: `root`, `totalAmount`, `postedAt`,
 `claimsStarted`, `replaced` and the derived `claimsOpenAt` (`postedAt +
@@ -116,9 +125,11 @@ const { hash, status } = await client.submitSigned(signedXdr);
 ```
 
 `submitSigned` decodes the envelope against the client's network passphrase,
-sends it, and polls until the transaction is final. It retries while the node
-answers `TRY_AGAIN_LATER` (three attempts, spaced by `pollIntervalMs`) and then
-fails with a clear message rather than hanging. A transaction that fails on-chain
+sends it, and polls until the transaction is final. Submission retries both
+transient transport failures and `TRY_AGAIN_LATER` responses with bounded
+exponential backoff plus jitter (three attempts by default), then fails with a
+clear message rather than hanging. Decode, validation and other permanent
+errors propagate immediately without a retry. A transaction that fails on-chain
 raises `SplitStreamError` with the contract's numeric code decoded into its name
 when the diagnostics carry one.
 
@@ -128,8 +139,11 @@ client calls, so the wire surface is auditable from one place.
 ## Errors
 
 `SplitStreamError` carries `code` (the numeric contract error, when the failure
-came from the contract), `codeName` (its decoded name) and `details` (the raw
-RPC or XDR blob). `contractError`, `parseContractErrorCode`,
+came from the contract), `codeName` (its decoded name), `details` (the raw RPC,
+XDR or decode-error message) and `cause` when one is supplied.
+`getCycleInfo` and `getVesting` report malformed on-chain records as
+`SplitStreamError`, with the original `ManifestParseError` in `cause`.
+`contractError`, `parseContractErrorCode`,
 `splitstreamErrorName` and `toSplitStreamError` are exported for callers that
 need to classify a failure themselves.
 
@@ -181,7 +195,7 @@ The manifest's shape, the payout rule and the Merkle leaf/tree format are all
 owned by [splitstream-actions] — see its
 [Manifest reference][actions-manifest]. This package parses that format and
 reconstructs those proofs; it does not define them. `isValidStellarAddress`,
-`isValidContractId`, `parseVesting` and `findManifestEntry` are exported
+`isValidContractId`, `isValidRpcUrl`, `parseVesting` and `findManifestEntry` are exported
 alongside the types (`Manifest`, `ManifestEntry`, `RawManifest`, `VestingInfo`,
 `CycleInfo`), plus `parseCycleInfo`, `isClaimWindowOpen` and
 `CLAIM_CHALLENGE_WINDOW_SECS`.
@@ -196,7 +210,17 @@ finds the entry, hashes its leaf, builds the tree and returns a `ClaimProof` wit
 The rest of the surface exists so the scheme can be checked locally:
 `merkleLeaf`, `hashPair`, `buildMerkleTree`, `merkleProofForLeaf`,
 `manifestToLeafInputs`, `computeMerkleRoot`, `computeManifestRoot` and
-`verifyMerkleProof`.
+`verifyMerkleProof`. `hashPair` accepts only two 32-byte `Uint8Array` values and
+throws `SplitStreamError` for any other length, so an invalid node can never
+silently produce a root that disagrees with the contract.
+
+`merkleProofAtIndex(tree, index)` is exported too: it builds a proof from the
+leaf's position in `tree.leaves`, so it never depends on comparing hashes, and
+throws a `SplitStreamError` for an index outside the tree.
+`merkleProofForLeaf(tree, leaf)` is the same proof for callers holding the leaf
+hash: it finds the position through a per-tree index built on the first call,
+and if a hash repeats it proves the first position. `buildClaimProof` uses the
+position recorded for the contributor's address while the tree is built.
 
 `verifyMerkleProof` throws a `SplitStreamError` unless the leaf, every sibling
 and the root are each exactly 32 bytes, the same `BytesN<32>` the vault accepts.
@@ -255,10 +279,16 @@ that are not 16 bytes.
 
 The XDR helpers keep the rest of the package out of the XDR classes:
 `addressToScVal`, `u32ToScVal`, `u64ToScVal`, `i128ToScVal`, `bytesToScVal`, `proofToScVal`,
-`scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToHexOrNull`,
+`scValToNativeValue`, `scValToBigInt`, `scValToBool`, `scValToString`, `scValToHexOrNull`,
 `isVoidScVal` and `findContractErrorCode`. `proofToScVal` accepts an empty proof
 (single-leaf tree) and rejects a sibling hash that is not a full 32 bytes
 locally, rather than letting the contract reject it.
+
+`addressToScVal(address, name?)` accepts only a Stellar account (`G...`) or
+contract (`C...`) address. Anything else, including a valid key of the wrong
+kind such as a muxed `M...` account, throws a `SplitStreamError` that starts
+with `name` (default `address`). A secret seed passed by mistake is not echoed
+in the message.
 
 [splitstream-core]: https://splitstream.gitbook.io/splitstream-core/
 [splitstream-actions]: https://splitstream.gitbook.io/splitstream-actions/

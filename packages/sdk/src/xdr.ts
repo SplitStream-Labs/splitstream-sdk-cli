@@ -1,4 +1,4 @@
-import { nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
+import { StrKey, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
 
 import { MERKLE_HASH_BYTES, bytesToHex, hexToBytes } from './bytes.js';
 import { SplitStreamError } from './errors.js';
@@ -12,9 +12,42 @@ import { normalizeCycleId } from './types.js';
  * (occasionally significant) stellar-sdk API changes easy to absorb.
  */
 
-/** Encodes a `G...`/`C...` address argument. */
-export function addressToScVal(address: string): xdr.ScVal {
+/**
+ * Encodes a `G...`/`C...` address argument.
+ *
+ * The address is checked first, so a typo, a bad checksum or the wrong kind of
+ * key (a muxed `M...` account, a secret seed) fails here with a
+ * {@link SplitStreamError} naming the argument, instead of a raw stellar-sdk
+ * error at encode time. A secret seed is never echoed back in the message.
+ *
+ * @param address - Stellar account (`G...`) or contract id (`C...`)
+ * @param name - argument name used in the error message
+ * @throws {SplitStreamError} when `address` is not a valid account or contract address
+ */
+export function addressToScVal(address: string, name = 'address'): xdr.ScVal {
+  if (
+    typeof address !== 'string' ||
+    !(StrKey.isValidEd25519PublicKey(address) || StrKey.isValidContract(address))
+  ) {
+    throw new SplitStreamError(
+      `${name} must be a valid Stellar account (G...) or contract (C...) address, received ${describeAddressArgument(address)}`,
+    );
+  }
   return nativeToScVal(address, { type: 'address' });
+}
+
+/** Describes a rejected address argument for an error message, never echoing a secret seed. */
+function describeAddressArgument(value: unknown): string {
+  if (typeof value !== 'string') {
+    return `a non-string value (${value === null ? 'null' : typeof value})`;
+  }
+  if (StrKey.isValidEd25519SecretSeed(value)) {
+    return 'a secret seed (S...), which is not shown here';
+  }
+  if (StrKey.isValidMed25519PublicKey(value)) {
+    return `a muxed account (M...) "${value}"`;
+  }
+  return `"${value}"`;
 }
 
 /** Encodes a `u32` argument (ledger numbers, basis points). */
@@ -28,6 +61,12 @@ export function u32ToScVal(value: number): xdr.ScVal {
 /**
  * Encodes a `u64` argument. Cycle ids are `u64` in splitstream-core, not `u32`:
  * encoding them as u32 produces a type mismatch at simulation time.
+ *
+ * Runtime type checking is strict: only `number` and `bigint` are accepted.
+ * - A `number` must be a safe integer (no floats, no NaN, no Infinity).
+ * - A `bigint` must fit in the unsigned 64-bit range [0, 2^64 - 1].
+ * Passing `null`, `undefined`, a string, or any other type throws immediately
+ * rather than silently encoding 0n or an unexpected value.
  */
 export function u64ToScVal(value: number | bigint): xdr.ScVal {
   return nativeToScVal(normalizeCycleId(value, 'u64'), { type: 'u64' });
@@ -94,6 +133,33 @@ export function scValToBool(value: xdr.ScVal, what: string): boolean {
     throw new SplitStreamError(`${what} was expected to be a boolean but the contract returned ${typeof native}`);
   }
   return native;
+}
+
+/** Decodes a string, symbol, or UTF-8 bytes ScVal into a non-empty string. */
+export function scValToString(value: xdr.ScVal, what: string): string {
+  const native = nativeOrThrow(value, what);
+  let text: string;
+  if (typeof native === 'string') {
+    text = native;
+  } else if (native instanceof Uint8Array) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(native);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new SplitStreamError(`${what} returned bytes that are not valid UTF-8`, {
+        details: detail,
+      });
+    }
+  } else {
+    throw new SplitStreamError(
+      `${what} was expected to be a string or bytes but the contract returned ${typeof native}`,
+    );
+  }
+  const trimmed = text.trim();
+  if (trimmed === '') {
+    throw new SplitStreamError(`${what} returned an empty string`);
+  }
+  return trimmed;
 }
 
 /**
