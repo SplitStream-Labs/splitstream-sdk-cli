@@ -10,6 +10,7 @@ import {
 } from '@stellar/stellar-sdk';
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
+import { merkleLeaf, verifyMerkleProof } from './merkleProof.js';
 import {
   normalizeCycleId,
   parseCycleInfo,
@@ -436,6 +437,24 @@ export class SplitStreamClient {
     this.assertAddress(contributor, 'contributor');
     if (amount < 0n) {
       throw new SplitStreamError(`claim amount must not be negative, received ${amount.toString()}`);
+    }
+    if (options.expectedRoot !== undefined) {
+      const root = options.expectedRoot.trim().toLowerCase().replace(/^0x/, '');
+      if (!/^[0-9a-f]{64}$/.test(root)) {
+        throw new SplitStreamError(
+          `expectedRoot must be a 32-byte hex string (64 hex chars), received "${options.expectedRoot}"`,
+        );
+      }
+      const leaf = merkleLeaf(contributor, amount);
+      const leafHex = Array.from(leaf, (b) => b.toString(16).padStart(2, '0')).join('');
+      const valid = verifyMerkleProof(proof, leafHex, root);
+      if (!valid) {
+        throw new SplitStreamError(
+          `proof verification failed: the leaf/proof for ${contributor} does not match the expected root ${root}. ` +
+            'The proof was not submitted — fix the manifest or proof before retrying.',
+          { details: `contributor=${contributor} amount=${amount.toString()} root=${root}` },
+        );
+      }
     }
     const id = normalizeCycleId(cycleId);
     return this.prepareInvocation(
