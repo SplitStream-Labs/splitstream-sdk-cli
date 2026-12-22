@@ -72,7 +72,7 @@ Claiming is a two-step pull payment:
 
 They are always two separately signed transactions, and `splitstream claim` offers the second one explicitly rather than merging them.
 
-Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly. It also compares the manifest root with the root the vault actually stored via `get_cycle_info`, and refuses a stale manifest whose root was challenged and replaced.
+Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly. It also compares the manifest root with the root the vault actually stored via `get_cycle_info`, and refuses a stale manifest whose root was challenged and replaced. It checks that the sum of the manifest entries matches the cycle's on-chain `totalAmount`, and refuses a manifest whose recorded total disagrees unless `--force` is passed.
 
 A posted root is **not immediately claimable**: `splitstream-core` gives maintainers a fixed 24-hour (`86_400s`) challenge window in which a bad root can be replaced once. `credit_claim` rejects early claims with `ClaimsNotYetOpen`; the CLI surfaces the window and refuses to burn a fee inside it unless `--force` is passed.
 
@@ -186,7 +186,7 @@ splitstream simulate --repo owner/name --repo owner/other --manifest manifests/c
 | `--since <iso>` | Cycle window lower bound; defaults to the previous cycle manifest's `generatedAt` |
 | `--pool <amount>` | Pool size in whole tokens (overrides the manifest) |
 | `--decimals <n>` | Token decimals for display and `--pool` parsing (default `7`) |
-| `--map <path>` | JSON object of `handle -> Stellar address` |
+| `--map <path>` | JSON object of `handle -> Stellar address`; keys are normalized (case, `@`, whitespace) and addresses validated |
 | `--max-prs <n>` | Maximum merged pull requests to consider (default `300`) |
 | `--json` | Machine-readable output |
 | `--explain` | Print JSON with contributor and PR/closing-issue provenance |
@@ -213,7 +213,7 @@ splitstream report --cycle 3 --stdout > report.md
 | `--concurrency <n>` | Parallel contract reads, 1-20 (default `5`) |
 | `--stdout` | Print the report instead of writing it to disk |
 
-The report includes the cycle summary, a per-contributor allocation table, the dust remainder when the pool does not divide evenly, and a `splitstream status` snippet that reproduces every number.
+The report includes the cycle summary (including when and from where the manifest was loaded, and whether the on-chain root was replaced), a per-contributor allocation table, the dust remainder when the pool does not divide evenly, and a `splitstream status` snippet that reproduces every number.
 
 ### For contributors
 
