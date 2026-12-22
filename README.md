@@ -186,7 +186,7 @@ splitstream simulate --repo owner/name --repo owner/other --manifest manifests/c
 | `--since <iso>` | Cycle window lower bound; defaults to the previous cycle manifest's `generatedAt` |
 | `--pool <amount>` | Pool size in whole tokens (overrides the manifest) |
 | `--decimals <n>` | Token decimals for display and `--pool` parsing (default `7`) |
-| `--map <path>` | JSON object of `handle -> Stellar address` |
+| `--map <path>` | JSON object of `handle -> Stellar address`; keys are normalized (case, `@`, whitespace) and addresses validated |
 | `--max-prs <n>` | Maximum merged pull requests to consider (default `300`) |
 | `--json` | Machine-readable output |
 | `--explain` | Print JSON with contributor and PR/closing-issue provenance |
