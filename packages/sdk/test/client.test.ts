@@ -969,8 +969,8 @@ describe('submitSigned', () => {
       inSuccessfulContractCall: false,
       event: new xdr.ContractEvent({
         ext: xdr.ExtensionPoint.v0(),
-        contractId: null,
-        type: xdr.ContractEventType.system,
+        contractId: new xdr.ContractId(StrKey.decodeContract(VAULT_ID)),
+        type: xdr.ContractEventType.contract,
         body: xdr.ContractEventBody.v0(
           new xdr.ContractEventV0({
             topics: [],
