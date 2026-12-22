@@ -10,6 +10,7 @@ import {
 } from '@stellar/stellar-sdk';
 
 import { contractError, SplitStreamError, toSplitStreamError } from './errors.js';
+import { merkleLeaf, verifyMerkleProof } from './merkleProof.js';
 import {
   isValidRpcUrl,
   ManifestParseError,
@@ -106,6 +107,25 @@ export interface SplitStreamClientOptions {
 export interface SubmittedTransaction {
   readonly hash: string;
   readonly status: 'SUCCESS' | 'FAILED';
+}
+
+/**
+ * Options for {@link SplitStreamClient.buildClaimTx}.
+ *
+ * `expectedRoot` is optional and backward-compatible. When supplied, the SDK
+ * verifies the leaf/proof pair against the root *before* building the
+ * transaction, throwing a clear `SplitStreamError` on mismatch. This prevents
+ * fee-burning submissions that would fail on-chain with `InvalidProof`.
+ */
+export interface BuildClaimTxOptions {
+  /**
+   * Expected Merkle root, lowercase hex (no `0x`). When set, the SDK verifies
+   * the leaf computed from `contributor`/`amount` and the given `proof` against
+   * this root before assembling the transaction. A mismatch throws
+   * `SplitStreamError` with a descriptive message rather than letting a bad
+   * proof reach the chain.
+   */
+  expectedRoot?: string;
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
@@ -644,16 +664,39 @@ export class SplitStreamClient {
    *   as `u64`, so ids above `Number.MAX_SAFE_INTEGER` must be `bigint`
    * @param amount - amount committed to in the leaf, base units
    * @param proof - sibling hashes, lowercase hex, from `merkleProof.ts`
+   * @param options - optional {@link BuildClaimTxOptions}; pass `expectedRoot`
+   *   to verify the leaf/proof pair client-side before building the transaction.
+   *   A mismatch throws `SplitStreamError` immediately, saving a fee-burning
+   *   submission that would fail on-chain with `InvalidProof`.
    */
   async buildClaimTx(
     contributor: string,
     cycleId: CycleId,
     amount: bigint,
     proof: readonly string[],
+    options: BuildClaimTxOptions = {},
   ): Promise<Transaction> {
     this.assertAddress(contributor, 'contributor');
     if (amount < 0n) {
       throw new SplitStreamError(`claim amount must not be negative, received ${amount.toString()}`);
+    }
+    if (options.expectedRoot !== undefined) {
+      const root = options.expectedRoot.trim().toLowerCase().replace(/^0x/, '');
+      if (!/^[0-9a-f]{64}$/.test(root)) {
+        throw new SplitStreamError(
+          `expectedRoot must be a 32-byte hex string (64 hex chars), received "${options.expectedRoot}"`,
+        );
+      }
+      const leaf = merkleLeaf(contributor, amount);
+      const leafHex = Array.from(leaf, (b) => b.toString(16).padStart(2, '0')).join('');
+      const valid = verifyMerkleProof(proof, leafHex, root);
+      if (!valid) {
+        throw new SplitStreamError(
+          `proof verification failed: the leaf/proof for ${contributor} does not match the expected root ${root}. ` +
+            'The proof was not submitted — fix the manifest or proof before retrying.',
+          { details: `contributor=${contributor} amount=${amount.toString()} root=${root}` },
+        );
+      }
     }
     const id = normalizeCycleId(cycleId);
     return this.prepareInvocation(

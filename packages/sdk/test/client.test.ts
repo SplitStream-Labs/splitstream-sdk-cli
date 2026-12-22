@@ -30,6 +30,19 @@ import {
 } from '../src/index.js';
 
 const CONTRIBUTOR = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
+
+// Fixture values for the expectedRoot verification tests.
+// Derived with the same seeds and amounts as packages/sdk/test/fixtures.ts so
+// the proof/root values are cross-verified by merkleGolden.test.ts.
+const FIXTURE_ADDRESS_A = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 1)).publicKey();
+const FIXTURE_AMOUNT_A = 10_000_000n;
+const GOLDEN = {
+  root3: 'b93bbc239d5efb077997e74f7f0d4710fb513ad11565b8c5154ff5eca21aa0b0',
+  proofA: [
+    '0eaa9d9e443da9c8ad6b2f669c56fa5ea55416d33de6063fea357890ae14c1dd',
+    'a3e3b989c7c3201b69baf58b609c1f999af1fe65e2fa498eb89be32e900c56a1',
+  ],
+} as const;
 const VAULT_ID = StrKey.encodeContract(new Uint8Array(32).fill(1));
 const TOKEN_ID = StrKey.encodeContract(new Uint8Array(32).fill(2));
 
@@ -842,6 +855,92 @@ describe('buildClaimTx', () => {
     await expect(subject.buildClaimTx(CONTRIBUTOR, 3, 1n, ['00'.repeat(32)])).rejects.toThrow(
       /must exist and be funded/,
     );
+  });
+});
+
+describe('buildClaimTx expectedRoot verification', () => {
+  /**
+   * We use the golden fixture so the proof/leaf/root values are cross-verified
+   * by merkleGolden.test.ts as well. FIXTURE_ADDRESS_A, FIXTURE_AMOUNT_A, and
+   * GOLDEN are declared at module scope above.
+   */
+
+  it('succeeds silently when expectedRoot matches the proof', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  it('throws SplitStreamError when the proof does not match the expectedRoot', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // Wrong root (all-zero) — proof is correct but root is wrong
+    const wrongRoot = '00'.repeat(32);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: wrongRoot,
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: wrongRoot,
+      }),
+    ).rejects.toThrow(/proof verification failed/);
+  });
+
+  it('throws SplitStreamError when the amount is wrong (leaf mismatch)', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // Correct root but wrong amount → leaf is wrong → proof cannot match
+    const wrongAmount = FIXTURE_AMOUNT_A + 1n;
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, wrongAmount, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, wrongAmount, GOLDEN.proofA, {
+        expectedRoot: GOLDEN.root3,
+      }),
+    ).rejects.toThrow(/proof verification failed/);
+  });
+
+  it('throws SplitStreamError when expectedRoot is not valid hex', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: 'not-a-root',
+      }),
+    ).rejects.toThrow(SplitStreamError);
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, GOLDEN.proofA, {
+        expectedRoot: 'not-a-root',
+      }),
+    ).rejects.toThrow(/expectedRoot must be a 32-byte hex/);
+  });
+
+  it('skips verification when expectedRoot is omitted (backward compatible)', async () => {
+    const subject = client({
+      getAccount: async () => new Account(FIXTURE_ADDRESS_A, '1'),
+      simulateTransaction: async () => simulationSuccess(xdr.ScVal.scvVoid()),
+    });
+    // No expectedRoot — no verification, should not throw
+    await expect(
+      subject.buildClaimTx(FIXTURE_ADDRESS_A, 7, FIXTURE_AMOUNT_A, ['00'.repeat(32)]),
+    ).resolves.toBeDefined();
   });
 });
 
