@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -222,6 +222,78 @@ describe('loadManifest remote branch', () => {
     );
     expect(error).not.toBeInstanceOf(ManifestNotFoundError);
     expect(message).toMatch(/could not reach GitHub.*ENOTFOUND/s);
+  });
+});
+
+describe('loadManifest cycleId validation', () => {
+  it('rejects a mismatched cycleId via --manifest and accepts a matching one', async () => {
+    const mismatchedPath = writeManifestFile({ cycleId: 7 });
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, manifestPath: mismatchedPath }),
+    );
+    expect(error).toBeInstanceOf(ManifestParseError);
+    expect(message).toMatch(/7/);
+    expect(message).toMatch(/3/);
+
+    const matchingPath = writeManifestFile({ cycleId: 3 });
+    const loaded = await loadManifest({ cycleId: 3, manifestPath: matchingPath });
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
+  it('rejects a mismatched cycleId in a local --repo checkout and accepts a matching one', async () => {
+    const checkout = mkdtempSync(join(tmpdir(), 'splitstream-local-repo-'));
+    try {
+      mkdirSync(join(checkout, 'manifests'), { recursive: true });
+      writeFileSync(join(checkout, 'manifests', 'cycle-3.json'), fixtureManifestText(7), 'utf8');
+
+      const { error, message } = await rejection(loadManifest({ cycleId: 3, repo: checkout }));
+      expect(error).toBeInstanceOf(ManifestParseError);
+      expect(message).toMatch(/7/);
+      expect(message).toMatch(/3/);
+
+      writeFileSync(join(checkout, 'manifests', 'cycle-3.json'), fixtureManifestText(3), 'utf8');
+      const loaded = await loadManifest({ cycleId: 3, repo: checkout });
+      expect(loaded.manifest.cycleId).toBe(3);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a mismatched cycleId from a remote --repo and accepts a matching one', async () => {
+    const mismatchedRemote = remoteFetch(fixtureManifestText(7));
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl: mismatchedRemote.fetchImpl }),
+    );
+    expect(error).toBeInstanceOf(ManifestParseError);
+    expect(message).toMatch(/7/);
+    expect(message).toMatch(/3/);
+
+    const matchingRemote = remoteFetch(fixtureManifestText(3));
+    const loaded = await loadManifest({
+      cycleId: 3,
+      repo: REPO,
+      fetchImpl: matchingRemote.fetchImpl,
+    });
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
+  it('rejects a mismatched cycleId in the cwd fallback and accepts a matching one', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'splitstream-cwd-mismatch-'));
+    try {
+      mkdirSync(join(cwd, 'manifests'), { recursive: true });
+      writeFileSync(join(cwd, 'manifests', 'cycle-3.json'), fixtureManifestText(7), 'utf8');
+
+      const { error, message } = await rejection(withCwd(cwd, () => loadManifest({ cycleId: 3 })));
+      expect(error).toBeInstanceOf(ManifestParseError);
+      expect(message).toMatch(/7/);
+      expect(message).toMatch(/3/);
+
+      writeFileSync(join(cwd, 'manifests', 'cycle-3.json'), fixtureManifestText(3), 'utf8');
+      const loaded = await withCwd(cwd, () => loadManifest({ cycleId: 3 }));
+      expect(loaded.manifest.cycleId).toBe(3);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
 
