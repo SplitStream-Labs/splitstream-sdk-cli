@@ -352,6 +352,9 @@ export class SplitStreamClient {
       (options.serverOptions === undefined
         ? new rpc.Server(this.rpcUrl)
         : new rpc.Server(this.rpcUrl, options.serverOptions));
+    if (options.serverOptions?.timeout !== undefined) {
+      this.server.httpClient.defaults.timeout = options.serverOptions.timeout;
+    }
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
     this.pollIntervalMs = requirePollMs(

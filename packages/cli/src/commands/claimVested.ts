@@ -7,7 +7,7 @@ import {
 import type { Command } from 'commander';
 import chalk from 'chalk';
 
-import { explorerTxUrl, loadConfig, networkLabel, requireChainConfig, type ChainConfig } from '../config.js';
+import { explorerTxUrl, loadConfig, loadDevSecretKey, networkLabel, requireChainConfig, type ChainConfig } from '../config.js';
 import { resolveClaimant } from './claim.js';
 import { heading, note, renderTable } from '../output.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
@@ -90,11 +90,12 @@ export async function runClaimVested(
     ...(flags.token ? { tokenContractId: flags.token } : {}),
   });
   const chain = requireChainConfig(config);
+  const devSecretKey = loadDevSecretKey();
   const requestedWallet = parseWalletKind(flags.wallet);
 
   const contributor = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     ...(requestedWallet ? { walletKind: requestedWallet } : {}),
     networkPassphrase: chain.networkPassphrase,
   });
@@ -159,7 +160,7 @@ export async function runClaimVested(
   const signer = await resolveSigner({
     kind: walletKind,
     expectedAddress: plan.contributor,
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
+    ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     select: () => promptWalletKind('local'),
   });
