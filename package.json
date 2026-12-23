@@ -22,6 +22,9 @@
     "audit:check": "node scripts/audit-gate.mjs",
     "clean": "npm run clean --workspaces --if-present"
   },
+  "overrides": {
+    "axios": "1.23.0"
+  },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^4.1.11",
