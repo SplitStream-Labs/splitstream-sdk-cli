@@ -281,7 +281,6 @@ export function countIssuesByContributor(
       pullRequests: MergedPullRequest[];
     }
   >();
-
   for (const pr of pullRequests) {
     if (!pr.author) continue;
     const normalized = normalizeGithubHandle(pr.author);

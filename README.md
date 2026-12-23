@@ -108,7 +108,7 @@ The rule is deliberately minimal, and it is the exact rule the deployed action u
 
 - **No label of any kind is read.** Complexity, type, size and `points:*` labels are informational only and play no role in payout math.
 - Every qualifying issue counts equally: **one issue, one share**.
-- Each distinct issue closed by a contributor's PRs increments their count exactly once — the same issue referenced by two of their PRs is not double-counted — and counts are summed across every repository before shares are computed.
+- Each distinct issue is counted once per cycle across all contributors: if several merged PRs close the same issue, only the earliest merged PR's author receives credit. The same issue referenced by two of one author's PRs is also not double-counted. Counts are summed across every repository before shares are computed.
 - Credit goes to the **PR author** (the PR closes the issue; the PR author did the work), not the issue author.
 
 Payouts use the frozen formula, in integer arithmetic only:
