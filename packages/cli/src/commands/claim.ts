@@ -350,6 +350,19 @@ async function executeClaim(
     manifestSource: loaded.source,
   };
 
+  // Cheap early exit: if the cycle is already claimed, stop before signing.
+  // Checked before any root/window/total failure messages so a user re-running
+  // claim after a root replacement (or after already claiming) gets the
+  // immediate, accurate "already claimed" guidance.
+  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
+  if (alreadyClaimed) {
+    throw new ClaimRefusal(
+      'ALREADY_CLAIMED',
+      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
+        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+    );
+  }
+
   state.plan = {
     network: networkLabel(chain.networkPassphrase),
     cycleId: cycleIdToJson(plan.cycleId),
@@ -454,17 +467,6 @@ async function executeClaim(
   if (!isClaimWindowOpen(plan.cycleInfo)) {
     log(
       warn('challenge window is still open; submitting because --force was passed.\n'),
-    );
-  }
-
-  // Cheap early exit: if the cycle is already claimed, stop before signing.
-  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
-  if (alreadyClaimed) {
-    throw new ClaimRefusal(
-      'ALREADY_CLAIMED',
-      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        `Run \`splitstream withdraw --contributor ${plan.contributor}\` to withdraw a credited balance, ` +
-        'or use `splitstream status --contributor <address>` to see the balance and vesting schedule.',
     );
   }
 
