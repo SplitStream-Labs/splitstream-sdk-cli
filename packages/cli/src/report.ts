@@ -102,6 +102,10 @@ function cell(value: string): string {
   return value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
 
+function normalizeHandle(value: string): string {
+  return value.trim().replace(/^@/, '').trim();
+}
+
 /** Renders the report as a markdown string. */
 export function generateReport(input: ReportInput): string {
   const { manifest } = input;
@@ -109,9 +113,12 @@ export function generateReport(input: ReportInput): string {
   const unit = input.tokenSymbol ?? 'tokens';
   const generatedAt = (input.generatedAt ?? new Date()).toISOString();
 
-  const sorted = [...input.entries].sort(
-    (a, b) => b.issuesClosed - a.issuesClosed || a.github.localeCompare(b.github),
-  );
+  const sorted = input.entries
+    .map((entry) => ({ ...entry, github: normalizeHandle(entry.github) }))
+    .sort(
+      (a, b) => b.issuesClosed - a.issuesClosed ||
+        a.github.localeCompare(b.github, 'en') || a.address.localeCompare(b.address, 'en'),
+    );
 
   const totalPaid = sorted.filter((entry) => entry.claimed).reduce((sum, entry) => sum + entry.amount, 0n);
   const totalAllocated = sorted.reduce((sum, entry) => sum + entry.amount, 0n);
