@@ -532,22 +532,35 @@ export function parseVesting(value: unknown): VestingInfo | null {
     return null;
   }
 
-  const missing: string[] = [];
-  if (total === undefined) missing.push('total');
-  if (claimed === undefined) missing.push('claimed');
-  if (startLedger === undefined) missing.push('startLedger');
-  if (duration === undefined) missing.push('durationLedgers');
-  if (missing.length > 0) {
+  const parsedTotal = total === undefined ? undefined : asBigIntAmount(total, 'vesting.total');
+  const parsedClaimed =
+    claimed === undefined ? undefined : asBigIntAmount(claimed, 'vesting.claimed');
+  const parsedStartLedger =
+    startLedger === undefined ? undefined : asInteger(startLedger, 'vesting.startLedger');
+  const parsedDuration =
+    duration === undefined ? undefined : asInteger(duration, 'vesting.durationLedgers');
+
+  if (
+    parsedTotal === undefined ||
+    parsedClaimed === undefined ||
+    parsedStartLedger === undefined ||
+    parsedDuration === undefined
+  ) {
+    const missing: string[] = [];
+    if (parsedTotal === undefined) missing.push('total');
+    if (parsedClaimed === undefined) missing.push('claimed');
+    if (parsedStartLedger === undefined) missing.push('startLedger');
+    if (parsedDuration === undefined) missing.push('durationLedgers');
     throw new ManifestParseError(
       `get_vesting returned a partial schedule missing ${missing.join(', ')}`,
     );
   }
 
   return validateVesting({
-    total: asBigIntAmount(total, 'vesting.total'),
-    claimed: asBigIntAmount(claimed, 'vesting.claimed'),
-    startLedger: asInteger(startLedger, 'vesting.startLedger'),
-    durationLedgers: asInteger(duration, 'vesting.durationLedgers'),
+    total: parsedTotal,
+    claimed: parsedClaimed,
+    startLedger: parsedStartLedger,
+    durationLedgers: parsedDuration,
   });
 }
 
