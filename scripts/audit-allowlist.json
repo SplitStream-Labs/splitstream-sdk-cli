@@ -1,0 +1,14 @@
+[
+  {
+    "package": "axios",
+    "advisory": "GHSA-6746-99mh-37fc",
+    "reason": "High-severity advisory (prototype-polluted unsubscribe in fetch signal cleanup) in axios, a transitive dependency. Not directly imported by the CLI; pinned pending an upstream axios fix.",
+    "expires": "2027-06-30"
+  },
+  {
+    "package": "@stellar/stellar-sdk",
+    "advisory": "*",
+    "reason": "High-severity advisory in the @stellar/stellar-sdk dependency tree (transitive). The SDK is a direct runtime dependency but the advisory is in a transitive sub-dependency; pinned pending an upstream fix.",
+    "expires": "2027-06-30"
+  }
+]

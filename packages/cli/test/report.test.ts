@@ -1,17 +1,28 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { truncateAddress } from '@splitstream/sdk';
-import { describe, expect, it } from 'vitest';
+import { truncateAddress, type SplitStreamClient } from '@splitstream/sdk';
+import { Networks } from '@stellar/stellar-sdk';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { mapWithConcurrency } from '../src/commands/report.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
+import { mapWithConcurrency, runReport } from '../src/commands/report.js';
+import {
+  DEFAULT_REPORT_PATH,
+  generateReport,
+  summarizeReport,
+  writeReport,
+  type ReportEntry,
+} from '../src/report.js';
 import {
   ADDRESS_A,
   ADDRESS_B,
   ADDRESS_C,
   ROWS,
+  TOKEN_ID,
   VAULT_ID,
   buildManifest,
+  fixtureRoot,
   writeManifestFile,
 } from './fixtures.js';
 
@@ -46,6 +57,18 @@ describe('generateReport', () => {
     expect(content).toContain('- **Allocated:** 10 SPLIT');
     expect(content).toContain('- **Claimed so far:** 5 SPLIT (1/3 contributors)');
     expect(content).toContain('- **Vault contract:** `' + VAULT_ID + '`');
+    expect(content).toContain('- **Manifest generated:** 2026-09-01T00:00:00.000Z');
+  });
+
+  it('renders the manifest source and generated time for auditing', () => {
+    const content = report({
+      manifestSource: 'https://raw.githubusercontent.com/org/repo/main/manifests/cycle-3.json',
+      manifestGeneratedAt: '2026-09-02T03:04:05.000Z',
+    });
+    expect(content).toContain(
+      '- **Manifest source:** `https://raw.githubusercontent.com/org/repo/main/manifests/cycle-3.json`',
+    );
+    expect(content).toContain('- **Manifest generated:** 2026-09-02T03:04:05.000Z');
   });
 
   it('emits a plain markdown table with one row per contributor, highest first', () => {
@@ -142,15 +165,96 @@ describe('generateReport', () => {
     expect(content).toContain('would fail with InvalidProof');
   });
 
+  it('states when the on-chain root was challenged and replaced', () => {
+    const manifest = buildManifest({ cycleId: 3 });
+    const content = report({
+      manifest,
+      cycleInfo: {
+        cycleId: 3,
+        root: manifest.merkleRoot,
+        totalAmount: 10_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: true,
+        replaced: true,
+        claimsOpenAt: 1_700_086_400n,
+      },
+    });
+    expect(content).toContain('- **Root check:** matches the on-chain root');
+    expect(content).toContain('root was challenged and replaced');
+    expect(content).toContain('> **Warning:** the cycle root was challenged and replaced on-chain');
+  });
+
   it('warns when the cycle has no posted root or could not be read', () => {
     expect(report({ cycleInfo: null })).toContain('has no root posted on-chain');
     expect(report({ cycleInfoError: 'RPC unavailable' })).toContain('RPC unavailable');
+  });
+
+  it('flags rows that were edited while the manifest root was left unchanged', () => {
+    const honest = buildManifest({ cycleId: 3 });
+    const tampered = {
+      ...honest,
+      entries: honest.entries.map((entry, index) =>
+        index === 0 ? { ...entry, amount: entry.amount + 1n } : entry,
+      ),
+    };
+    // Even with an on-chain root equal to the (unchanged) manifest root, the
+    // rows no longer hash to it, so the report must not say "matches".
+    const content = report({
+      manifest: tampered,
+      cycleInfo: {
+        cycleId: 3,
+        root: honest.merkleRoot,
+        totalAmount: 10_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: true,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      },
+    });
+    expect(content).toContain('- **Root check:** MISMATCH - manifest rows do not hash to the manifest root');
+    expect(content).toContain('> **Warning:** the rows in this manifest hash to');
+    expect(content).not.toContain('matches the on-chain root');
+  });
+
+  it('does not flag an untampered manifest', () => {
+    expect(report()).not.toContain('rows do not hash');
   });
 
   it('handles a cycle with no allocations', () => {
     const content = report({ entries: [] });
     expect(content).toContain('- **Contributors:** 0');
     expect(content).toContain('- **Claimed so far:** 0 SPLIT (0/0 contributors)');
+  });
+});
+
+describe('summarizeReport', () => {
+  it('counts claimed contributors from structured entries', () => {
+    const summary = summarizeReport({
+      entries: entries(),
+      rootStatus: 'match',
+      path: 'SPLITSTREAM_REPORT.md',
+    });
+    expect(summary).toEqual({
+      claimed: 1,
+      total: 3,
+      rootStatus: 'match',
+      path: 'SPLITSTREAM_REPORT.md',
+    });
+  });
+
+  it('does not depend on markdown cell formatting', () => {
+    const summary = summarizeReport({
+      entries: [
+        { github: 'yes', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+        { github: '| yes |', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: true },
+      ],
+      rootStatus: 'mismatch',
+      path: null,
+    });
+    expect(summary.claimed).toBe(1);
+    expect(summary.total).toBe(2);
+    expect(summary.rootStatus).toBe('mismatch');
+    expect(summary.path).toBeNull();
   });
 });
 
@@ -162,6 +266,103 @@ describe('writeReport', () => {
     expect(readFileSync(outPath, 'utf8')).toContain('# SplitStream payout report - cycle 3');
     expect(DEFAULT_REPORT_PATH).toBe('SPLITSTREAM_REPORT.md');
     expect(ROWS).toHaveLength(3);
+  });
+
+  it('creates missing parent directories for a nested --out path', () => {
+    const root = mkdtempSync(join(tmpdir(), 'splitstream-report-'));
+    const outPath = join(root, 'reports', 'nested', 'cycle-3.md');
+
+    writeReport(outPath, 'hello\n');
+
+    expect(readFileSync(outPath, 'utf8')).toBe('hello\n');
+  });
+
+  it('replaces an existing report and leaves no temporary file behind', () => {
+    const root = mkdtempSync(join(tmpdir(), 'splitstream-report-'));
+    const outPath = join(root, 'cycle-3.md');
+    writeFileSync(outPath, 'old report that is much longer than the new one\n');
+
+    writeReport(outPath, 'new\n');
+
+    expect(readFileSync(outPath, 'utf8')).toBe('new\n');
+    expect(readdirSync(root)).toEqual(['cycle-3.md']);
+  });
+
+  it('keeps the existing file intact and cleans up when the write fails', () => {
+    const root = mkdtempSync(join(tmpdir(), 'splitstream-report-'));
+    // The target is a directory, so the final rename must fail.
+    const outPath = join(root, 'cycle-3.md');
+    mkdirSync(outPath);
+
+    expect(() => writeReport(outPath, 'new\n')).toThrow();
+
+    expect(readdirSync(root)).toEqual(['cycle-3.md']);
+    expect(existsSync(outPath)).toBe(true);
+  });
+});
+
+describe('runReport claim-status reads', () => {
+  const spies: ReturnType<typeof vi.spyOn>[] = [];
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  function fakeClient(root: string | null) {
+    const calls = { hasClaimed: 0 };
+    const client = {
+      getTokenDecimals: async () => 7,
+      getCycleInfo: async (cycleId: number) =>
+        root === null
+          ? null
+          : {
+              cycleId,
+              root,
+              totalAmount: 100_000_000n,
+              postedAt: 1_700_000_000n,
+              claimsStarted: false,
+              replaced: false,
+              claimsOpenAt: 1_700_086_400n,
+            },
+      hasClaimed: async () => {
+        calls.hasClaimed += 1;
+        return false;
+      },
+    };
+    return { client: client as never, calls };
+  }
+
+  function flags(manifest: string) {
+    return {
+      cycle: '7',
+      manifest,
+      stdout: true,
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      networkPassphrase: Networks.TESTNET,
+      vault: VAULT_ID,
+      token: TOKEN_ID,
+    };
+  }
+
+  it('makes no hasClaimed calls when the cycle has no posted root', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockImplementation(() => true));
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, calls } = fakeClient(null);
+
+    const result = await runReport(flags(manifest), { client });
+
+    expect(calls.hasClaimed).toBe(0);
+    expect(result.content).toContain('has no root posted on-chain');
+    expect(result.content).toContain('Claimed so far:** 0 tokens (0/3 contributors)');
+  });
+
+  it('still reads claim status when the root is posted', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockImplementation(() => true));
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, calls } = fakeClient(fixtureRoot());
+
+    await runReport(flags(manifest), { client });
+
+    expect(calls.hasClaimed).toBe(3);
   });
 });
 
@@ -186,5 +387,81 @@ describe('mapWithConcurrency', () => {
     });
     expect(peak).toBeLessThanOrEqual(3);
     await expect(mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
+  });
+});
+
+describe('runReport', () => {
+  const spies: ReturnType<typeof vi.spyOn>[] = [];
+
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  function fakeReportClient(overrides: Record<string, unknown> = {}): SplitStreamClient {
+    return {
+      getTokenDecimals: async () => 7,
+      getTokenSymbol: async () => 'USDC',
+      getCycleInfo: async (cycleId: number) => ({
+        cycleId,
+        root: fixtureRoot(),
+        totalAmount: 100_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      }),
+      hasClaimed: async (_cycleId: number, address: string) => address === ADDRESS_A,
+      ...overrides,
+    } as unknown as SplitStreamClient;
+  }
+
+  it('threads the token symbol from getTokenSymbol into the rendered report', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      { client: fakeReportClient() },
+    );
+
+    expect(result.path).toBeNull();
+    expect(result.content).toContain('- **Pool funded:** 10 USDC');
+    expect(result.content).toContain('- **Allocated:** 10 USDC');
+    expect(result.content).toContain('- **Claimed so far:** 5 USDC (1/3 contributors)');
+  });
+
+  it('falls back to "tokens" when getTokenSymbol fails', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      {
+        client: fakeReportClient({
+          getTokenSymbol: async () => {
+            throw new Error('symbol not implemented');
+          },
+        }),
+      },
+    );
+
+    expect(result.content).toContain('- **Pool funded:** 10 tokens');
+    expect(result.content).toContain('- **Allocated:** 10 tokens');
   });
 });

@@ -44,6 +44,8 @@ Claiming is **two separately signed transactions**, always:
 
 The command submits the first, then offers the second explicitly. They are never
 merged into one transaction. Pass `--no-withdraw` to stop after `credit_claim`.
+`-y, --yes` skips both confirmations and proceeds with the withdrawal; combine
+it with `--no-withdraw` to leave the balance credited in the vault.
 
 ### What the command checks before it signs
 
@@ -56,13 +58,17 @@ merged into one transaction. Pass `--no-withdraw` to stop after `credit_claim`.
 3. It reads `get_cycle_info` and compares the manifest root with the root the
    vault actually stored. A stale manifest (for example one whose root was
    challenged and replaced) is refused before signing.
-4. It checks the **24-hour challenge window**. A posted root is not claimable
+4. It compares the sum of the manifest entries with the cycle's on-chain
+   `totalAmount`. A mismatch is refused before signing unless `--force` is
+   passed.
+5. It checks the **24-hour challenge window**. A posted root is not claimable
    until 24 hours after it was posted, so the command reports when claims open
    and refuses to submit early instead of paying a fee for a guaranteed
    `ClaimsNotYetOpen` failure. `--force` overrides this too.
-5. It checks `has_claimed` for your cycle and address, and stops before signing
+6. It checks `has_claimed` for your cycle and address, and stops before signing
    if you have already claimed.
-6. It asks you to confirm, unless you pass `-y, --yes`.
+7. It asks you to confirm, unless you pass `-y, --yes`. The signing method
+   actually selected is printed before signing.
 
 ## Signing
 
@@ -121,10 +127,26 @@ unmapped, so check there before opening an issue here.
 
 If a cycle granted you a vesting schedule, part of your allocation unlocks over
 time rather than all at once. `splitstream status --contributor <address>`
-reports the unvested remainder, the start ledger and the duration. The vault's
-`claim_vested` entrypoint and the SDK's `buildClaimVestedTx` handle it, but there
-is no CLI command for it yet — the SDK path is in the
+reports the unvested remainder, the start ledger and the duration.
+
+To pull the unvested portion, use:
+
+```bash
+splitstream claim-vested --contributor GABC...XYZ
+```
+
+`claim-vested` reads your vesting schedule from `get_vesting`, reports the
+vested total, the amount already claimed and the amount claimable now, then
+builds, signs and submits a single `claim_vested` transaction. It uses the same
+wallet/signing helpers as `splitstream claim`: a local testnet keypair
+(`SPLITSTREAM_DEV_SECRET_KEY`, testnet only) or a hardware wallet
+(`--wallet hardware`). The vault's `claim_vested` entrypoint and the SDK's
+`buildClaimVestedTx` handle it on-chain — full details are in the
 [SDK reference](./sdk-reference.md).
+
+Pass `--wallet hardware` to sign with a Ledger device, or `-y, --yes` to skip
+the confirmation prompt. Without `--contributor`, the claimant defaults to the
+signing wallet.
 
 ## When something refuses to run
 

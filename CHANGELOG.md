@@ -4,6 +4,67 @@ All notable changes to `@splitstream/sdk` and `splitstream-cli` are recorded her
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **`scValToHexOrNull` no longer turns numeric values into hex.** A `u32`,
+  `u64` or `i128` used to be padded to 16 bytes, so a numeric root-like value
+  silently became a plausible 32-character hex string. The helper now accepts
+  only bytes and hex strings and throws on every other `ScVal`.
+- **`simulate` validates and normalizes its address map.** Every `--map` entry
+  is checked with the SDK's Stellar address validation, so an invalid value now
+  fails with the offending handle and value instead of appearing as a mapped
+  contributor. Map keys are normalized (trimmed, lowercased, leading `@`
+  removed) by one helper shared with allocation estimation, conflicting
+  duplicates are rejected instead of overwritten, and two handles pointing at
+  the same Stellar address now fail before any payout is shown.
+- **`estimatePostCycleRootCost` rejects invalid contributor counts.** It
+  requires a non-negative safe integer, so negative, fractional, `NaN`,
+  infinite and out-of-range counts no longer produce nonsensical fee estimates.
+
+### Changed
+
+- **`addressToScVal` validates the address first.** It accepts only a Stellar
+  account (`G...`) or contract (`C...`) address and throws a `SplitStreamError`
+  naming the argument for anything else: a typo, a bad checksum, or the wrong
+  kind of key such as a muxed `M...` account. Before, these failed inside
+  stellar-sdk at encode time, or were encoded when stellar-sdk accepted them. A
+  secret seed passed by mistake is never echoed in the message. An optional
+  second argument sets the argument name; the client passes `contributor` and
+  `vaultContractId`.
+- **Merkle proofs are built by leaf position.** `buildClaimProof` takes the
+  contributor's position from an address index recorded while the tree is
+  built, instead of scanning the leaves twice and matching leaf bytes.
+  `merkleProofForLeaf` keeps its signature and now looks the leaf up in a
+  per-tree index, built once, instead of a linear scan; with a repeated hash it
+  still proves the first position.
+- **`verifyMerkleProof` checks hash lengths.** The leaf, every proof element and
+  the root must each be 32 bytes, or it throws a `SplitStreamError` naming the
+  value. Before, a malformed proof could verify locally and then fail on-chain.
+- **`buildMerkleTree` rejects duplicate addresses.** Passing the same Stellar
+  address twice now throws a `SplitStreamError` listing the duplicates, matching
+  `parseManifest`. `computeMerkleRoot` inherits the check.
+- **`percentOf` validates `digits`.** It now throws a clear `Error` when
+  `digits` is not an integer between 0 and 38, instead of a raw `RangeError`
+  from `BigInt` or a misleading "token decimals" message.
+
+### Added
+
+- `merkleProofAtIndex(tree, index)` builds the proof for the leaf at a given
+  position. It depends only on the position, so it stays correct when two
+  leaves hash the same, and throws a `SplitStreamError` for an index outside the
+  tree.
+- `CycleId`, `U64_MAX` and `normalizeCycleId` are exported from the SDK. The
+  CLI parses `--cycle` as a full `u64` and prints a large id as a decimal
+  string in JSON output.
+- Edge-case tests for `percentOf`, the byte helpers (`bytesToBase64`,
+  `i128ToBytes`/`bytesToI128`, `hexToBytes`), and a snapshot of the
+  `VAULT_METHODS`/`TOKEN_METHODS` entrypoint names checked against every
+  client method.
+- Regression tests for bigint cycle ids and for rejecting numeric root values.
+- Dependabot configuration for the npm workspace and GitHub Actions.
+
 ## [0.2.0] - 2026-11-28
 
 This release rebases both packages on the currently deployed `splitstream-core`
