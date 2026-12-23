@@ -17,6 +17,7 @@ describe('authenticated remote manifests', () => {
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(contentsUrl, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw+json', 'X-GitHub-Api-Version': '2022-11-28' },
       redirect: 'error',
+      signal: expect.any(AbortSignal),
     });
     expect(text).toHaveBeenCalledOnce();
     expect(loaded.manifest.cycleId).toBe(3);

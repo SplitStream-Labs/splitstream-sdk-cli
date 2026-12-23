@@ -72,9 +72,11 @@ Claiming is a two-step pull payment:
 
 They are always two separately signed transactions, and `splitstream claim` offers the second one explicitly rather than merging them.
 
-Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly. It also compares the manifest root with the root the vault actually stored via `get_cycle_info`, and refuses a stale manifest whose root was challenged and replaced.
+Before signing, the CLI recomputes the Merkle root from the manifest's own rows. If it disagrees with the published `merkleRoot` it refuses to submit (the proof would fail on-chain) unless `--force` is passed, which is reported loudly. It also compares the manifest root with the root the vault actually stored via `get_cycle_info`, and refuses a stale manifest whose root was challenged and replaced. It checks that the sum of the manifest entries matches the cycle's on-chain `totalAmount`, and refuses a manifest whose recorded total disagrees unless `--force` is passed.
 
 A posted root is **not immediately claimable**: `splitstream-core` gives maintainers a fixed 24-hour (`86_400s`) challenge window in which a bad root can be replaced once. `credit_claim` rejects early claims with `ClaimsNotYetOpen`; the CLI surfaces the window and refuses to burn a fee inside it unless `--force` is passed.
+
+Use `--dry-run` to print the claim plan, proof length, roots, and challenge-window state after the normal preflight checks, without building, signing, or submitting transactions. It still reads chain state; identify the claimant with `--contributor` or `SPLITSTREAM_DEV_SECRET_KEY` so no wallet is needed.
 
 ### Cycles and manifests
 
@@ -157,8 +159,9 @@ const { hash } = await client.submitSigned(signedXdr);
 ```
 
 Reads: `getBalance`, `getCycleInfo`, `getCycleRoot`, `hasClaimed`, `getVesting`, `getTokenDecimals`, `getReserveBalance`, `getTotalCredited`, `getVestingReserved`, `getAvailableFunds`.
+Read simulations use the `simulationSource` client option when set and otherwise default to the all-zero Stellar account; `build*` transactions always use the contributor's account.
 Builds: `buildClaimTx`, `buildWithdrawTx`, `buildClaimVestedTx`.
-Cycle ids are `u64` on-chain and encoded as such; `getCycleInfo` decodes the vault's `CycleInfo` record (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), while `getCycleRoot` remains as a convenience alias.
+Cycle ids are `u64` on-chain and accepted as `number | bigint`; pass a `bigint` for values above `Number.MAX_SAFE_INTEGER`. The client encodes them as `u64`; `getCycleInfo` decodes the vault's `CycleInfo` record (`root`, `totalAmount`, `postedAt`, `claimsStarted`, `replaced`, `claimsOpenAt`), while `getCycleRoot` remains as a convenience alias.
 The package also exports the Merkle proof helpers (`buildClaimProof`, `verifyMerkleProof`, `computeMerkleRoot`), amount formatting (`formatTokenAmount`, `parseTokenAmount`), manifest parsing (`parseManifest`) and contract-error decoding (`SplitStreamError`).
 
 ## Command reference
@@ -184,7 +187,7 @@ splitstream simulate --repo owner/name --repo owner/other --manifest manifests/c
 | `--since <iso>` | Cycle window lower bound; defaults to the previous cycle manifest's `generatedAt` |
 | `--pool <amount>` | Pool size in whole tokens (overrides the manifest) |
 | `--decimals <n>` | Token decimals for display and `--pool` parsing (default `7`) |
-| `--map <path>` | JSON object of `handle -> Stellar address` |
+| `--map <path>` | JSON object of `handle -> Stellar address`; keys are normalized (case, `@`, whitespace) and addresses validated |
 | `--max-prs <n>` | Maximum merged pull requests to consider (default `300`) |
 | `--json` | Machine-readable output |
 | `--explain` | Print JSON with contributor and PR/closing-issue provenance |
@@ -211,7 +214,7 @@ splitstream report --cycle 3 --stdout > report.md
 | `--concurrency <n>` | Parallel contract reads, 1-20 (default `5`) |
 | `--stdout` | Print the report instead of writing it to disk |
 
-The report includes the cycle summary, a per-contributor allocation table, the dust remainder when the pool does not divide evenly, and a `splitstream status` snippet that reproduces every number.
+The report includes the cycle summary (including when and from where the manifest was loaded, and whether the on-chain root was replaced), a per-contributor allocation table, the dust remainder when the pool does not divide evenly, and a `splitstream status` snippet that reproduces every number.
 
 ### For contributors
 
@@ -222,6 +225,7 @@ The two-step pull payment described above — `credit_claim` then `withdraw`.
 ```bash
 splitstream claim --cycle 3 --manifest manifests/cycle-3.json
 splitstream claim --cycle 3 --repo owner/name --wallet hardware
+splitstream claim --cycle 3 --manifest manifests/cycle-3.json --contributor GABC...XYZ --dry-run
 ```
 
 | Flag | Meaning |

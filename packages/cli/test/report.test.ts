@@ -2,12 +2,18 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { truncateAddress } from '@splitstream/sdk';
+import { truncateAddress, type SplitStreamClient } from '@splitstream/sdk';
 import { Networks } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { mapWithConcurrency, runReport } from '../src/commands/report.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
+import {
+  DEFAULT_REPORT_PATH,
+  generateReport,
+  summarizeReport,
+  writeReport,
+  type ReportEntry,
+} from '../src/report.js';
 import {
   ADDRESS_A,
   ADDRESS_B,
@@ -51,6 +57,18 @@ describe('generateReport', () => {
     expect(content).toContain('- **Allocated:** 10 SPLIT');
     expect(content).toContain('- **Claimed so far:** 5 SPLIT (1/3 contributors)');
     expect(content).toContain('- **Vault contract:** `' + VAULT_ID + '`');
+    expect(content).toContain('- **Manifest generated:** 2026-09-01T00:00:00.000Z');
+  });
+
+  it('renders the manifest source and generated time for auditing', () => {
+    const content = report({
+      manifestSource: 'https://raw.githubusercontent.com/org/repo/main/manifests/cycle-3.json',
+      manifestGeneratedAt: '2026-09-02T03:04:05.000Z',
+    });
+    expect(content).toContain(
+      '- **Manifest source:** `https://raw.githubusercontent.com/org/repo/main/manifests/cycle-3.json`',
+    );
+    expect(content).toContain('- **Manifest generated:** 2026-09-02T03:04:05.000Z');
   });
 
   it('emits a plain markdown table with one row per contributor, highest first', () => {
@@ -147,6 +165,25 @@ describe('generateReport', () => {
     expect(content).toContain('would fail with InvalidProof');
   });
 
+  it('states when the on-chain root was challenged and replaced', () => {
+    const manifest = buildManifest({ cycleId: 3 });
+    const content = report({
+      manifest,
+      cycleInfo: {
+        cycleId: 3,
+        root: manifest.merkleRoot,
+        totalAmount: 10_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: true,
+        replaced: true,
+        claimsOpenAt: 1_700_086_400n,
+      },
+    });
+    expect(content).toContain('- **Root check:** matches the on-chain root');
+    expect(content).toContain('root was challenged and replaced');
+    expect(content).toContain('> **Warning:** the cycle root was challenged and replaced on-chain');
+  });
+
   it('warns when the cycle has no posted root or could not be read', () => {
     expect(report({ cycleInfo: null })).toContain('has no root posted on-chain');
     expect(report({ cycleInfoError: 'RPC unavailable' })).toContain('RPC unavailable');
@@ -187,6 +224,37 @@ describe('generateReport', () => {
     const content = report({ entries: [] });
     expect(content).toContain('- **Contributors:** 0');
     expect(content).toContain('- **Claimed so far:** 0 SPLIT (0/0 contributors)');
+  });
+});
+
+describe('summarizeReport', () => {
+  it('counts claimed contributors from structured entries', () => {
+    const summary = summarizeReport({
+      entries: entries(),
+      rootStatus: 'match',
+      path: 'SPLITSTREAM_REPORT.md',
+    });
+    expect(summary).toEqual({
+      claimed: 1,
+      total: 3,
+      rootStatus: 'match',
+      path: 'SPLITSTREAM_REPORT.md',
+    });
+  });
+
+  it('does not depend on markdown cell formatting', () => {
+    const summary = summarizeReport({
+      entries: [
+        { github: 'yes', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+        { github: '| yes |', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: true },
+      ],
+      rootStatus: 'mismatch',
+      path: null,
+    });
+    expect(summary.claimed).toBe(1);
+    expect(summary.total).toBe(2);
+    expect(summary.rootStatus).toBe('mismatch');
+    expect(summary.path).toBeNull();
   });
 });
 
@@ -319,5 +387,81 @@ describe('mapWithConcurrency', () => {
     });
     expect(peak).toBeLessThanOrEqual(3);
     await expect(mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
+  });
+});
+
+describe('runReport', () => {
+  const spies: ReturnType<typeof vi.spyOn>[] = [];
+
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  function fakeReportClient(overrides: Record<string, unknown> = {}): SplitStreamClient {
+    return {
+      getTokenDecimals: async () => 7,
+      getTokenSymbol: async () => 'USDC',
+      getCycleInfo: async (cycleId: number) => ({
+        cycleId,
+        root: fixtureRoot(),
+        totalAmount: 100_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      }),
+      hasClaimed: async (_cycleId: number, address: string) => address === ADDRESS_A,
+      ...overrides,
+    } as unknown as SplitStreamClient;
+  }
+
+  it('threads the token symbol from getTokenSymbol into the rendered report', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      { client: fakeReportClient() },
+    );
+
+    expect(result.path).toBeNull();
+    expect(result.content).toContain('- **Pool funded:** 10 USDC');
+    expect(result.content).toContain('- **Allocated:** 10 USDC');
+    expect(result.content).toContain('- **Claimed so far:** 5 USDC (1/3 contributors)');
+  });
+
+  it('falls back to "tokens" when getTokenSymbol fails', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      {
+        client: fakeReportClient({
+          getTokenSymbol: async () => {
+            throw new Error('symbol not implemented');
+          },
+        }),
+      },
+    );
+
+    expect(result.content).toContain('- **Pool funded:** 10 tokens');
+    expect(result.content).toContain('- **Allocated:** 10 tokens');
   });
 });

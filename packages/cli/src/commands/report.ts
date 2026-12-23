@@ -1,4 +1,4 @@
-import { SplitStreamClient } from '@splitstream/sdk';
+import { SplitStreamClient, type CycleId } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
 import { mapWithConcurrency } from '../concurrency.js';
@@ -9,8 +9,10 @@ import {
   DEFAULT_REPORT_PATH,
   describeRootStatus,
   generateReport,
+  summarizeReport,
   writeReport,
   type ReportEntry,
+  type ReportSummary,
 } from '../report.js';
 
 /** `splitstream report` - generates the per-cycle transparency report. */
@@ -28,12 +30,30 @@ export interface ReportFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  skipNetworkCheck?: boolean;
   configPath?: string;
+}
+
+/** Injectable pieces of the report flow, so the command is testable end to end. */
+export interface ReportDependencies {
+  /**
+   * Test seam: an already-constructed client, so the flow can be exercised
+   * without dialing Soroban RPC. Production callers leave this unset.
+   */
+  client?: SplitStreamClient;
+}
+
+async function readTokenSymbolOptional(client: SplitStreamClient): Promise<string | undefined> {
+  try {
+    return await client.getTokenSymbol();
+  } catch {
+    return undefined;
+  }
 }
 
 export { mapWithConcurrency } from '../concurrency.js';
 
-function parseCycleId(value: string | undefined): number {
+function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required to generate a report');
   }
@@ -44,15 +64,10 @@ function parseCycleId(value: string | undefined): number {
   return parsed;
 }
 
-/** Test seam: an already-constructed client, so no Soroban RPC is dialled. */
-export interface ReportDependencies {
-  client?: SplitStreamClient;
-}
-
 export async function runReport(
   flags: ReportFlags,
   deps: ReportDependencies = {},
-): Promise<{ path: string | null; content: string }> {
+): Promise<{ path: string | null; content: string; summary: ReportSummary }> {
   const config = loadConfig({
     verbose: flags.verbose === true,
     ...(flags.configPath ? { configPath: flags.configPath } : {}),
@@ -60,6 +75,7 @@ export async function runReport(
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
     ...(flags.token ? { tokenContractId: flags.token } : {}),
+    ...(flags.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
   });
   const chain = requireChainConfig(config);
   const cycleId = parseCycleId(flags.cycle);
@@ -72,14 +88,23 @@ export async function runReport(
     ...(config.githubToken ? { githubToken: config.githubToken } : {}),
   });
 
-  const client = deps.client ?? new SplitStreamClient(chain);
+  const client =
+    deps.client ??
+    new SplitStreamClient({
+      ...chain,
+      verifyNetwork: !config.skipNetworkCheck,
+    });
   const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
   if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
     throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
   }
 
   // Token decimals are a property of the token contract, never the manifest.
-  const tokenDecimals = await client.getTokenDecimals();
+  // Token symbol is best-effort: non-standard tokens fall back to "tokens".
+  const [tokenDecimals, tokenSymbol] = await Promise.all([
+    client.getTokenDecimals(),
+    readTokenSymbolOptional(client),
+  ]);
 
   // Compare the manifest with the chain. A report built from a stale manifest
   // looks authoritative but describes allocations that cannot be claimed.
@@ -96,7 +121,7 @@ export async function runReport(
     ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
   });
   process.stdout.write(note(`Root check: ${rootStatus.summary}.\n`));
-  if (rootStatus.summary.startsWith('MISMATCH')) {
+  if (rootStatus.kind === 'mismatch' || rootStatus.kind === 'unposted') {
     process.stdout.write(
       warn(
         'the manifest does not match the vault; the report records this mismatch and the numbers ' +
@@ -138,21 +163,23 @@ export async function runReport(
     manifest: loaded.manifest,
     entries,
     tokenDecimals,
+    ...(tokenSymbol === undefined ? {} : { tokenSymbol }),
     vaultContractId: chain.vaultContractId,
     network: networkLabel(chain.networkPassphrase),
     generatedAt: new Date(),
     accountExplorerUrl: explorerContractUrl(chain.networkPassphrase, chain.vaultContractId),
     cycleInfo,
     ...(cycleInfoError === undefined ? {} : { cycleInfoError }),
+    manifestSource: loaded.source,
+    manifestGeneratedAt: loaded.manifest.generatedAt,
   });
 
-  if (flags.stdout === true) {
-    return { path: null, content };
+  const path = flags.stdout === true ? null : (flags.out ?? DEFAULT_REPORT_PATH);
+  const summary = summarizeReport({ entries, rootStatus: rootStatus.kind, path });
+  if (path !== null) {
+    writeReport(path, content);
   }
-
-  const path = flags.out ?? DEFAULT_REPORT_PATH;
-  writeReport(path, content);
-  return { path, content };
+  return { path, content, summary };
 }
 
 /** Registers `splitstream report`. */
@@ -171,6 +198,7 @@ export function registerReportCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
     .action(async (options: ReportFlags, command: Command) => {
       const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
       const result = await runReport({
@@ -182,9 +210,10 @@ export function registerReportCommand(program: Command): void {
         process.stdout.write(result.content);
         return;
       }
-      const claimed = result.content.split('\n').filter((line) => line.endsWith('| yes |')).length;
       process.stdout.write(`\n${heading('Report written')}\n`);
-      process.stdout.write(`  path: ${result.path}\n`);
-      process.stdout.write(`  contributors marked claimed: ${claimed}\n`);
+      process.stdout.write(`  path: ${result.summary.path}\n`);
+      process.stdout.write(`  contributors: ${result.summary.total}\n`);
+      process.stdout.write(`  contributors marked claimed: ${result.summary.claimed}\n`);
+      process.stdout.write(`  root status: ${result.summary.rootStatus}\n`);
     });
 }
