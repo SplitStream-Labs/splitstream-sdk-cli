@@ -27,6 +27,8 @@ splitstream <command> --help
 | `simulate` | no | Dry-run payout calculations against merged PRs |
 | `status` | yes | Vault reserve, recent cycle distributions, contributor position |
 | `claim` | yes | Claim a cycle allocation, and optionally withdraw it |
+| `claim-vested` | yes | Claim the unvested portion of a contributor vesting schedule |
+| `doctor` | yes | Read-only preflight check of config, RPC and contract reads |
 | `report` | yes | Generate the per-cycle markdown transparency report |
 | `verify` | only with `--rpc-url` | Validate a manifest and optionally compare its root with the vault |
 
@@ -149,6 +151,45 @@ building or signing a transaction.
 
 `claim` has no `--json` flag. Its normal mode is an interactive signing flow;
 `--dry-run` prints a preflight plan instead.
+
+## `splitstream claim-vested`
+
+Claims the unvested portion of a contributor's vesting schedule as a single
+signed `claim_vested` transaction.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--contributor <G...>` | signing wallet | Contributor whose vesting schedule to claim |
+| `--wallet <kind>` | prompt | Signing method: `local` or `hardware` |
+| `-y, --yes` | off | Skip the confirmation prompt |
+| `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
+| `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
+| `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
+| `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
+
+Without `--contributor`, the claimant is the local testnet key if one is
+configured, otherwise the connected Ledger device. The command reads
+`get_vesting`, reports the vested total, already-claimed and claimable amounts,
+then builds, signs and submits `claim_vested` using the same wallet/signing
+helpers as `claim`. It never signs a mainnet transaction with the local testnet
+key.
+
+## `splitstream doctor`
+
+A read-only preflight check that validates config precedence, the four chain
+fields, RPC reachability (latest ledger), and the vault/token read methods
+(`get_token_decimals`, `get_balance` of the vault, `get_total_credited`,
+`get_vesting_reserved`, `get_available_funds`). It prints a pass/fail table and
+exits non-zero when any check fails. It never signs anything and never requires
+a secret key.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--json` | off | Print the result as JSON instead of a table |
+| `--rpc-url <url>` | env | Override `SPLITSTREAM_RPC_URL` |
+| `--network-passphrase <passphrase>` | env | Override `SPLITSTREAM_NETWORK_PASSPHRASE` |
+| `--vault <id>` | env | Override `SPLITSTREAM_VAULT_CONTRACT_ID` |
+| `--token <id>` | env | Override `SPLITSTREAM_TOKEN_CONTRACT_ID` |
 
 ## `splitstream report`
 

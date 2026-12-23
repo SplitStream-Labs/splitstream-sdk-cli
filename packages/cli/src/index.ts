@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 
 import { registerClaimCommand } from './commands/claim.js';
+import { registerClaimVestedCommand } from './commands/claimVested.js';
+import { registerDoctorCommand } from './commands/doctor.js';
 import { registerReportCommand } from './commands/report.js';
 import { registerSimulateCommand } from './commands/simulate.js';
 import { registerStatusCommand } from './commands/status.js';
@@ -48,6 +50,8 @@ export function buildProgram(): Command {
   registerSimulateCommand(program);
   registerStatusCommand(program);
   registerClaimCommand(program);
+  registerClaimVestedCommand(program);
+  registerDoctorCommand(program);
   registerReportCommand(program);
   registerVerifyCommand(program);
 
@@ -59,6 +63,8 @@ export function buildProgram(): Command {
       '  splitstream simulate --cycle 3 --pool 100000 --map handles.json',
       '  splitstream status --contributor GABC...XYZ',
       '  splitstream claim --cycle 3 --manifest manifests/cycle-3.json',
+      '  splitstream claim-vested --contributor GABC...XYZ',
+      '  splitstream doctor --json',
       '  splitstream report --cycle 3 --manifest manifests/cycle-3.json',
       '  splitstream verify --manifest manifests/cycle-3.json',
       '',
