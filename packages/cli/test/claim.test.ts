@@ -410,6 +410,33 @@ describe('runClaim', () => {
     expect(built).toEqual([]);
   });
 
+  it('reports already-claimed before a root mismatch, so a re-claim after root replacement is accurate', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7, merkleRoot: 'ff'.repeat(32) });
+    const { client, built, submitted } = fakeClient({ alreadyClaimed: true });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/already claimed cycle 7/);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('reports already-claimed before the challenge-window refusal', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted } = fakeClient({
+      alreadyClaimed: true,
+      postedAt: BigInt(Math.floor(Date.now() / 1000) + 3_600),
+    });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/already claimed cycle 7/);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
   it('rejects a contributor that is not in the manifest', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });
