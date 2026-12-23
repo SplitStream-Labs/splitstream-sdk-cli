@@ -359,7 +359,8 @@ async function executeClaim(
     throw new ClaimRefusal(
       'ALREADY_CLAIMED',
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+        `Use \`splitstream withdraw --contributor ${plan.contributor}\` to withdraw the credited balance, or ` +
+        '`splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
   }
 
