@@ -12,6 +12,16 @@ both packages use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `u64` or `i128` used to be padded to 16 bytes, so a numeric root-like value
   silently became a plausible 32-character hex string. The helper now accepts
   only bytes and hex strings and throws on every other `ScVal`.
+- **`simulate` validates and normalizes its address map.** Every `--map` entry
+  is checked with the SDK's Stellar address validation, so an invalid value now
+  fails with the offending handle and value instead of appearing as a mapped
+  contributor. Map keys are normalized (trimmed, lowercased, leading `@`
+  removed) by one helper shared with allocation estimation, conflicting
+  duplicates are rejected instead of overwritten, and two handles pointing at
+  the same Stellar address now fail before any payout is shown.
+- **`estimatePostCycleRootCost` rejects invalid contributor counts.** It
+  requires a non-negative safe integer, so negative, fractional, `NaN`,
+  infinite and out-of-range counts no longer produce nonsensical fee estimates.
 
 ### Changed
 

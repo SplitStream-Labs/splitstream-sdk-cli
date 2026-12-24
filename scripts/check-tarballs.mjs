@@ -101,7 +101,7 @@ function collectDeclaredTargets(pkgJson) {
 
 function runNpmPackDryRun(workspace) {
   const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const stdout = execFileSync(npmBin, ['pack', '--dry-run', '--json', '-w', workspace], {
+  const stdout = execFileSync(npmBin, ['pack', '--dry-run', '--json', '--ignore-scripts', '-w', workspace], {
     encoding: 'utf8',
     shell: process.platform === 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
