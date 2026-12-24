@@ -10,6 +10,7 @@ import {
 } from '@splitstream/sdk';
 
 import { MANIFEST_DIRECTORY } from './config.js';
+import { parseRepoSlug } from './contributions.js';
 import { cycleIdFromBigInt, compareCycleIds } from './cycleId.js';
 
 /** Raised when a cycle manifest cannot be located. */
@@ -181,6 +182,12 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   }
 
   if (options.repo) {
+    const repo = parseRepoSlug(options.repo);
+    if (!repo) {
+      throw new Error(
+        `--repo must look like "owner/name" or be an existing local checkout, received "${options.repo}"`,
+      );
+    }
     const ref = options.gitRef ?? 'main';
     const token = options.githubToken;
     const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_MANIFEST_FETCH_TIMEOUT_MS;
@@ -190,8 +197,8 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
       );
     }
     const url = token
-      ? `https://api.github.com/repos/${options.repo}/contents/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json?ref=${encodeURIComponent(ref)}`
-      : `https://raw.githubusercontent.com/${options.repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
+      ? `https://api.github.com/repos/${repo}/contents/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json?ref=${encodeURIComponent(ref)}`
+      : `https://raw.githubusercontent.com/${repo}/${ref}/${MANIFEST_DIRECTORY}/cycle-${cycleId}.json`;
     const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchTextLike);
     if (typeof fetchImpl !== 'function') {
       throw new Error('no fetch implementation available; pass --manifest <path> instead');
