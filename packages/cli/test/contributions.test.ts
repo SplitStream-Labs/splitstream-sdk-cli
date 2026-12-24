@@ -434,4 +434,18 @@ describe('parseRepoSlug', () => {
     expect(parseRepoSlug('https://github.com/owner/.git')).toBeNull();
     expect(parseRepoSlug('')).toBeNull();
   });
+
+  it('rejects bare slugs with spaces, extra slashes, or URL metacharacters', () => {
+    expect(parseRepoSlug('owner name/repo')).toBeNull();
+    expect(parseRepoSlug('owner/na me')).toBeNull();
+    expect(parseRepoSlug('owner/repo/extra')).toBeNull();
+    expect(parseRepoSlug('owner/repo?tab=readme')).toBeNull();
+    expect(parseRepoSlug('owner/repo#readme')).toBeNull();
+    expect(parseRepoSlug('owner/repo%20name')).toBeNull();
+    expect(parseRepoSlug('owner/repo:tag')).toBeNull();
+    expect(parseRepoSlug('/owner/repo')).toBeNull();
+    expect(parseRepoSlug('owner')).toBeNull();
+    expect(parseRepoSlug('owner/..')).toBeNull();
+    expect(parseRepoSlug('owner/.')).toBeNull();
+  });
 });
