@@ -92,7 +92,7 @@ export function candidateLocalPaths(cycleId: CycleId, cwd: string = process.cwd(
   ];
 }
 
-function readAndParse(path: string): LoadedManifest {
+function readAndParse(path: string, expectedCycleId?: CycleId): LoadedManifest {
   let json: string;
   try {
     json = readFileSync(path, 'utf8');
@@ -103,10 +103,10 @@ function readAndParse(path: string): LoadedManifest {
     }
     throw new Error(`could not read the manifest at ${path}: ${reason}`);
   }
-  return { manifest: parseOrExplain(json, path), source: resolve(path), json };
+  return { manifest: parseOrExplain(json, path, expectedCycleId), source: resolve(path), json };
 }
 
-function parseOrExplain(json: string, source: string): Manifest {
+function parseOrExplain(json: string, source: string, expectedCycleId?: CycleId): Manifest {
   let raw: unknown;
   try {
     raw = JSON.parse(json);
@@ -115,14 +115,21 @@ function parseOrExplain(json: string, source: string): Manifest {
       `the manifest at ${source} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  let manifest: Manifest;
   try {
-    return parseManifest(raw);
+    manifest = parseManifest(raw);
   } catch (error) {
     if (error instanceof ManifestParseError) {
       throw new ManifestParseError(`${source}: ${error.message}`);
     }
     throw error;
   }
+  if (expectedCycleId !== undefined && compareCycleIds(manifest.cycleId, expectedCycleId) !== 0) {
+    throw new ManifestParseError(
+      `${source}: manifest cycleId is ${manifest.cycleId}, expected ${expectedCycleId}`,
+    );
+  }
+  return manifest;
 }
 
 function isDirectory(path: string): boolean {
@@ -139,7 +146,7 @@ function looksLikeLocalRepo(repo: string): boolean {
 
 function localRepoManifest(repo: string, cycleId: CycleId): LoadedManifest | null {
   for (const candidate of candidateLocalPaths(cycleId, repo)) {
-    if (existsSync(candidate)) return readAndParse(candidate);
+    if (existsSync(candidate)) return readAndParse(candidate, cycleId);
   }
   return null;
 }
@@ -156,7 +163,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   const { cycleId } = options;
 
   if (options.manifestPath) {
-    return readAndParse(options.manifestPath);
+    return readAndParse(options.manifestPath, cycleId);
   }
 
   if (cycleId === undefined) {
@@ -262,11 +269,11 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     } finally {
       clearTimeout(timer);
     }
-    return { manifest: parseOrExplain(json, url), source: url, json };
+    return { manifest: parseOrExplain(json, url, cycleId), source: url, json };
   }
 
   for (const candidate of candidateLocalPaths(cycleId)) {
-    if (existsSync(candidate)) return readAndParse(candidate);
+    if (existsSync(candidate)) return readAndParse(candidate, cycleId);
   }
 
   throw new ManifestNotFoundError(

@@ -77,6 +77,11 @@ export interface SplitStreamClientOptions {
   pollIntervalMs?: number;
   /** Give up waiting for a submitted transaction after this long. Default 60s. */
   pollTimeoutMs?: number;
+  /**
+   * Stellar account (`G...`) used as the source for read-only simulations.
+   * Defaults to the all-zero account. `build*` transactions are unaffected.
+   */
+  simulationSource?: string;
   /** Transaction validity window in seconds for built transactions. Default 30s. */
   transactionTimeoutSecs?: number;
   /**
@@ -257,6 +262,18 @@ function requireRpcUrl(value: string | undefined): string {
   return trimmed;
 }
 
+function requireSimulationSource(value: string | undefined): string {
+  if (value === undefined) {
+    return StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+  }
+  if (typeof value !== 'string' || !StrKey.isValidEd25519PublicKey(value)) {
+    throw new SplitStreamError(
+      `simulationSource must be a valid Stellar account (G...), received "${String(value)}"`,
+    );
+  }
+  return value;
+}
+
 function requirePollMs(value: unknown, name: string, fallback: number): number {
   if (value === undefined) return fallback;
   if (
@@ -322,7 +339,7 @@ export class SplitStreamClient {
   private readonly submitRetryMaxDelayMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
-  /** All-zero account used as the source for read-only simulations. */
+  /** Account used as the source for read-only simulations. */
   private readonly simulationSource: string;
 
   constructor(options: SplitStreamClientOptions) {
@@ -335,6 +352,9 @@ export class SplitStreamClient {
       (options.serverOptions === undefined
         ? new rpc.Server(this.rpcUrl)
         : new rpc.Server(this.rpcUrl, options.serverOptions));
+    if (options.serverOptions?.timeout !== undefined) {
+      this.server.httpClient.defaults.timeout = options.serverOptions.timeout;
+    }
     this.vault = new Contract(this.vaultContractId);
     this.token = new Contract(this.tokenContractId);
     this.pollIntervalMs = requirePollMs(
@@ -376,7 +396,7 @@ export class SplitStreamClient {
     }
     this.sleep = options.sleep ?? delay;
     this.random = options.random ?? Math.random;
-    this.simulationSource = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+    this.simulationSource = requireSimulationSource(options.simulationSource);
   }
 
   // ------------------------------------------------------------- preflight
@@ -767,7 +787,7 @@ export class SplitStreamClient {
       }
 
       if (response.status === rpc.Api.GetTransactionStatus.FAILED) {
-        const code = findContractErrorCode(response.diagnosticEventsXdr);
+        const code = findContractErrorCode(response.diagnosticEventsXdr, this.vaultContractId);
         if (code !== null) {
           throw contractError(code, `transaction ${hash}`, safeToXdr(response.resultXdr));
         }
@@ -810,7 +830,7 @@ export class SplitStreamClient {
         if (sent.status === 'TRY_AGAIN_LATER') {
           lastResponse = sent;
         } else if (sent.status === 'ERROR') {
-          const code = findContractErrorCode(sent.diagnosticEvents);
+          const code = findContractErrorCode(sent.diagnosticEvents, this.vaultContractId);
           if (code !== null) {
             throw contractError(code, 'submission', safeToXdr(sent.errorResult));
           }
