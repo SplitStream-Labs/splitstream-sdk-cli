@@ -466,6 +466,25 @@ function findDuplicateAddresses(entries: readonly ManifestEntry[]): string[] {
   return [...duplicates];
 }
 
+function validateVesting(info: VestingInfo): VestingInfo {
+  if (info.total < 0n) {
+    throw new ManifestParseError('vesting.total must be non-negative');
+  }
+  if (info.claimed < 0n) {
+    throw new ManifestParseError('vesting.claimed must be non-negative');
+  }
+  if (info.startLedger < 0) {
+    throw new ManifestParseError('vesting.startLedger must be non-negative');
+  }
+  if (info.durationLedgers < 0) {
+    throw new ManifestParseError('vesting.durationLedgers must be non-negative');
+  }
+  if (info.claimed > info.total) {
+    throw new ManifestParseError('vesting.claimed cannot exceed vesting.total');
+  }
+  return info;
+}
+
 /**
  * Normalizes the value returned by the vault's `get_vesting`.
  *
@@ -482,17 +501,17 @@ export function parseVesting(value: unknown): VestingInfo | null {
 
   if (Array.isArray(value)) {
     if (value.length === 0) return null;
-    if (value.length < 4) {
+    if (value.length !== 4) {
       throw new ManifestParseError(
-        `get_vesting returned a ${value.length}-element tuple; expected at least 4 elements`,
+        `get_vesting returned a ${value.length}-element tuple; expected 4 elements`,
       );
     }
-    return {
+    return validateVesting({
       total: asBigIntAmount(value[0], 'vesting.total'),
       claimed: asBigIntAmount(value[1], 'vesting.claimed'),
       startLedger: asInteger(value[2], 'vesting.startLedger'),
       durationLedgers: asInteger(value[3], 'vesting.durationLedgers'),
-    };
+    });
   }
 
   if (value instanceof Map) {
@@ -504,15 +523,45 @@ export function parseVesting(value: unknown): VestingInfo | null {
   const claimed = pick(record, ['claimed', 'claimedAmount', 'claimed_amount']);
   const startLedger = pick(record, ['startLedger', 'start_ledger', 'start']);
   const duration = pick(record, ['durationLedgers', 'duration_ledgers', 'duration']);
-  if (total === undefined && claimed === undefined && startLedger === undefined) {
+  if (
+    total === undefined &&
+    claimed === undefined &&
+    startLedger === undefined &&
+    duration === undefined
+  ) {
     return null;
   }
-  return {
-    total: asBigIntAmount(total ?? 0n, 'vesting.total'),
-    claimed: asBigIntAmount(claimed ?? 0n, 'vesting.claimed'),
-    startLedger: asInteger(startLedger ?? 0, 'vesting.startLedger'),
-    durationLedgers: asInteger(duration ?? 0, 'vesting.durationLedgers'),
-  };
+
+  const parsedTotal = total === undefined ? undefined : asBigIntAmount(total, 'vesting.total');
+  const parsedClaimed =
+    claimed === undefined ? undefined : asBigIntAmount(claimed, 'vesting.claimed');
+  const parsedStartLedger =
+    startLedger === undefined ? undefined : asInteger(startLedger, 'vesting.startLedger');
+  const parsedDuration =
+    duration === undefined ? undefined : asInteger(duration, 'vesting.durationLedgers');
+
+  if (
+    parsedTotal === undefined ||
+    parsedClaimed === undefined ||
+    parsedStartLedger === undefined ||
+    parsedDuration === undefined
+  ) {
+    const missing: string[] = [];
+    if (parsedTotal === undefined) missing.push('total');
+    if (parsedClaimed === undefined) missing.push('claimed');
+    if (parsedStartLedger === undefined) missing.push('startLedger');
+    if (parsedDuration === undefined) missing.push('durationLedgers');
+    throw new ManifestParseError(
+      `get_vesting returned a partial schedule missing ${missing.join(', ')}`,
+    );
+  }
+
+  return validateVesting({
+    total: parsedTotal,
+    claimed: parsedClaimed,
+    startLedger: parsedStartLedger,
+    durationLedgers: parsedDuration,
+  });
 }
 
 /** Finds a contributor entry by Stellar address, or by GitHub handle as a fallback. */
@@ -520,8 +569,11 @@ export function findManifestEntry(
   manifest: Manifest,
   identifier: string,
 ): ManifestEntry | undefined {
-  const byAddress = manifest.entries.find((entry) => entry.stellar === identifier);
+  const normalized = identifier.trim();
+  if (normalized === '') return undefined;
+  const byAddress = manifest.entries.find((entry) => entry.stellar === normalized);
   if (byAddress) return byAddress;
-  const handle = identifier.replace(/^@/, '').toLowerCase();
+  const handle = normalized.replace(/^@/, '').toLowerCase();
+  if (handle === '') return undefined;
   return manifest.entries.find((entry) => entry.github.toLowerCase() === handle);
 }
