@@ -152,6 +152,17 @@ describe('loadManifest source preference', () => {
 });
 
 describe('loadManifest --repo path handling', () => {
+  it('rejects an invalid remote repository slug before fetching', async () => {
+    const remote = remoteFetch('{}');
+
+    const { message } = await rejection(
+      loadManifest({ cycleId: 3, repo: 'not-a-repository', fetchImpl: remote.fetchImpl }),
+    );
+
+    expect(message).toMatch(/--repo must look like "owner\/name"/);
+    expect(remote.calls).toEqual([]);
+  });
+
   it('rejects a manifest file passed as --repo and points to --manifest', async () => {
     const file = writeManifestFile({ cycleId: 3 });
     const remote = remoteFetch(fixtureManifestText(3));
@@ -162,7 +173,7 @@ describe('loadManifest --repo path handling', () => {
 
     expect(error).not.toBeInstanceOf(ManifestNotFoundError);
     expect(message).toMatch(/--repo must be a directory/);
-    expect(message).toContain(file);
+    expect(message).toContain(file.replace(/\\/g, '/'));
     expect(message).toMatch(/--manifest/);
     expect(remote.calls).toEqual([]);
   });
@@ -178,7 +189,7 @@ describe('loadManifest --repo path handling', () => {
 
       expect(error).not.toBeInstanceOf(ManifestNotFoundError);
       expect(message).toMatch(/--repo must be a directory/);
-      expect(message).toContain(repoFile);
+      expect(message).toContain(repoFile.replace(/\\/g, '/'));
       expect(remote.calls).toEqual([]);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -194,7 +205,7 @@ describe('loadManifest --repo path handling', () => {
     );
 
     expect(error).toBeInstanceOf(ManifestNotFoundError);
-    expect(message).toContain(join(checkout, 'manifests'));
+    expect(message).toContain(join(checkout, 'manifests').replace(/\\/g, '/'));
     expect(remote.calls).toEqual([]);
   });
 });
@@ -455,7 +466,7 @@ describe('loadManifest when nothing is found', () => {
       );
 
       expect(error).not.toBeInstanceOf(ManifestNotFoundError);
-      expect(message).toContain(directory);
+      expect(message).toContain(directory.replace(/\\/g, '/'));
       expect(message).toMatch(/could not read.*EISDIR/i);
     } finally {
       rmSync(directory, { recursive: true, force: true });
