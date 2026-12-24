@@ -350,6 +350,20 @@ async function executeClaim(
     manifestSource: loaded.source,
   };
 
+  // Cheap early exit: if the cycle is already claimed, stop before signing.
+  // Checked before any root/window/total failure messages so a user re-running
+  // claim after a root replacement (or after already claiming) gets the
+  // immediate, accurate "already claimed" guidance.
+  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
+  if (alreadyClaimed) {
+    throw new ClaimRefusal(
+      'ALREADY_CLAIMED',
+      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
+        `Use \`splitstream withdraw --contributor ${plan.contributor}\` to withdraw the credited balance, or ` +
+        '`splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+    );
+  }
+
   state.plan = {
     network: networkLabel(chain.networkPassphrase),
     cycleId: cycleIdToJson(plan.cycleId),
@@ -457,16 +471,6 @@ async function executeClaim(
     );
   }
 
-  // Cheap early exit: if the cycle is already claimed, stop before signing.
-  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
-  if (alreadyClaimed) {
-    throw new ClaimRefusal(
-      'ALREADY_CLAIMED',
-      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
-    );
-  }
-
   const walletKind =
     requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
   plan.walletKind = walletKind;
@@ -510,7 +514,8 @@ async function executeClaim(
   // Step two is a separate transaction with its own signature. Contributors
   // usually want both, so offer it immediately - but never merge the steps.
   if (flags.withdraw === false) {
-    log(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n'));
+    log(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n' +
+      `Run \`splitstream withdraw --contributor ${plan.contributor}\` to move it out later.\n`));
     return;
   }
 
@@ -523,8 +528,8 @@ async function executeClaim(
     ));
   if (!wantsWithdraw) {
     log(
-      note('\nFine - the balance is credited. Run `splitstream claim --cycle ' + plan.cycleId + '` again, ' +
-        'or call withdraw later, to move it out.\n'),
+      note(`\nThe balance is credited. Run \`splitstream withdraw --contributor ${plan.contributor}\` ` +
+        'to move it out later.\n'),
     );
     return;
   }
