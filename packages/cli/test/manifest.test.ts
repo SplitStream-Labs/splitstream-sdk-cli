@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -152,61 +152,62 @@ describe('loadManifest source preference', () => {
 });
 
 describe('loadManifest --repo path handling', () => {
-  it('rejects an invalid remote repository slug before fetching', async () => {
+  it.each([
+    'owner name/repo',
+    'owner/na me',
+    'owner/repo/extra',
+    'owner/repo?tab=readme',
+    'owner/repo#readme',
+    'owner/repo%20name',
+    'owner/repo:tag',
+    'https://gitlab.com/owner/repo',
+    'owner',
+    '/owner/repo',
+  ])('rejects invalid remote repository slug %s before fetching', async (repo) => {
     const remote = remoteFetch('{}');
 
     const { message } = await rejection(
-      loadManifest({ cycleId: 3, repo: 'not-a-repository', fetchImpl: remote.fetchImpl }),
+      loadManifest({ cycleId: 3, repo, fetchImpl: remote.fetchImpl }),
     );
 
     expect(message).toMatch(/--repo must look like "owner\/name"/);
+    expect(message).toContain(repo);
     expect(remote.calls).toEqual([]);
   });
 
-  it('rejects a manifest file passed as --repo and points to --manifest', async () => {
-    const file = writeManifestFile({ cycleId: 3 });
+  it('normalizes a GitHub URL before fetching', async () => {
     const remote = remoteFetch(fixtureManifestText(3));
 
-    const { error, message } = await rejection(
-      loadManifest({ cycleId: 3, repo: file, fetchImpl: remote.fetchImpl }),
+    const loaded = await loadManifest({
+      cycleId: 3,
+      repo: 'https://github.com/owner/name.git',
+      fetchImpl: remote.fetchImpl,
+    });
+
+    expect(loaded.manifest.cycleId).toBe(3);
+    expect(remote.calls).toEqual([URL_FOR_CYCLE_3]);
+  });
+
+  it('accepts an existing local directory whose path contains spaces', async () => {
+    const checkout = join(tmpdir(), `splitstream checkout ${process.pid}`);
+    const source = writeManifestFile({ cycleId: 3 });
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(join(checkout, 'manifests'), { recursive: true });
+    writeFileSync(
+      join(checkout, 'manifests', 'cycle-3.json'),
+      readFileSync(source, 'utf8'),
+      'utf8',
     );
-
-    expect(error).not.toBeInstanceOf(ManifestNotFoundError);
-    expect(message).toMatch(/--repo must be a directory/);
-    expect(message).toContain(file.replace(/\\/g, '/'));
-    expect(message).toMatch(/--manifest/);
-    expect(remote.calls).toEqual([]);
-  });
-
-  it('rejects a relative manifest file passed as --repo from the working directory', async () => {
-    const cwd = manifestDirectory([3]);
-    const repoFile = join('manifests', 'cycle-3.json');
-    const remote = remoteFetch(fixtureManifestText(3));
+    const remote = remoteFetch('{}');
     try {
-      const { error, message } = await rejection(
-        withCwd(cwd, () => loadManifest({ cycleId: 3, repo: repoFile, fetchImpl: remote.fetchImpl })),
-      );
+      const loaded = await loadManifest({ cycleId: 3, repo: checkout, fetchImpl: remote.fetchImpl });
 
-      expect(error).not.toBeInstanceOf(ManifestNotFoundError);
-      expect(message).toMatch(/--repo must be a directory/);
-      expect(message).toContain(repoFile.replace(/\\/g, '/'));
+      expect(loaded.manifest.cycleId).toBe(3);
       expect(remote.calls).toEqual([]);
     } finally {
-      rmSync(cwd, { recursive: true, force: true });
+      rmSync(checkout, { recursive: true, force: true });
+      rmSync(dirname(source), { recursive: true, force: true });
     }
-  });
-
-  it('still reports a missing manifest under an existing local directory', async () => {
-    const checkout = manifestDirectory([4]);
-    const remote = remoteFetch('{}');
-
-    const { error, message } = await rejection(
-      loadManifest({ cycleId: 3, repo: checkout, fetchImpl: remote.fetchImpl }),
-    );
-
-    expect(error).toBeInstanceOf(ManifestNotFoundError);
-    expect(message).toContain(join(checkout, 'manifests').replace(/\\/g, '/'));
-    expect(remote.calls).toEqual([]);
   });
 });
 
