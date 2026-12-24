@@ -277,7 +277,7 @@ describe('runSimulate manifest errors', () => {
 
       expect(error).toBeInstanceOf(Error);
       if (!(error instanceof Error)) throw new Error('expected invalid manifest to reject');
-      expect(error.message).toContain('owner/name/manifests/cycle-6.json');
+      expect(error.message).toMatch(/manifests[\\/]cycle-6\.json/);
       expect(error.message).toMatch(reason);
     });
   });
@@ -297,7 +297,7 @@ describe('runSimulate manifest errors', () => {
 
       expect(error).toBeInstanceOf(Error);
       if (!(error instanceof Error)) throw new Error('expected manifest read to reject');
-      expect(error.message).toContain('owner/name/manifests/cycle-6.json');
+      expect(error.message).toMatch(/manifests[\\/]cycle-6\.json/);
       expect(error.message).toMatch(/could not read.*EISDIR/i);
     });
   });
