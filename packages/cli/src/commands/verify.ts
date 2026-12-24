@@ -127,7 +127,7 @@ export async function runVerify(
       throw new Error('--cycle <id> is required when loading a manifest with --repo');
     }
     const loaded = await loadManifest({
-      ...(expectedCycle === undefined ? {} : { cycleId: expectedCycle }),
+      ...(expectedCycle === undefined || flags.manifest ? {} : { cycleId: expectedCycle }),
       ...(flags.manifest ? { manifestPath: flags.manifest } : {}),
       ...(flags.repo ? { repo: flags.repo } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
