@@ -443,6 +443,8 @@ describe('parseRepoSlug', () => {
     expect(parseRepoSlug('owner/repo#readme')).toBeNull();
     expect(parseRepoSlug('owner/repo%20name')).toBeNull();
     expect(parseRepoSlug('owner/repo:tag')).toBeNull();
+    expect(parseRepoSlug('/owner/repo')).toBeNull();
+    expect(parseRepoSlug('owner')).toBeNull();
     expect(parseRepoSlug('owner/..')).toBeNull();
     expect(parseRepoSlug('owner/.')).toBeNull();
   });
