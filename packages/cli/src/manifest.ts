@@ -10,6 +10,7 @@ import {
 } from '@splitstream/sdk';
 
 import { MANIFEST_DIRECTORY } from './config.js';
+import { parseRepoSlug } from './contributions.js';
 import { cycleIdFromBigInt, compareCycleIds } from './cycleId.js';
 
 /** Raised when a cycle manifest cannot be located. */
