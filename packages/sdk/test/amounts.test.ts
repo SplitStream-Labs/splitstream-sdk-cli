@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  SplitStreamError,
   formatTokenAmount,
   formatTokenAmountWithSeparators,
   parseTokenAmount,
@@ -70,11 +71,30 @@ describe('formatTokenAmountWithSeparators', () => {
 });
 
 describe('truncateAddress', () => {
+  const ADDRESS = 'GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR';
+
   it('shortens long addresses and leaves short ones alone', () => {
-    expect(truncateAddress('GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR')).toBe(
-      'GCFIRY\u2026XVYOJR',
-    );
+    expect(truncateAddress(ADDRESS)).toBe('GCFIRY\u2026XVYOJR');
     expect(truncateAddress('GABC')).toBe('GABC');
+  });
+
+  it('accepts zero lengths and produces clean output', () => {
+    expect(truncateAddress(ADDRESS, 0, 6)).toBe('\u2026XVYOJR');
+    expect(truncateAddress(ADDRESS, 6, 0)).toBe('GCFIRY\u2026');
+    expect(truncateAddress(ADDRESS, 0, 0)).toBe('\u2026');
+    expect(truncateAddress('GABC', 0, 0)).toBe('\u2026');
+  });
+
+  it.each([
+    ['negative leading', -1, 6],
+    ['negative trailing', 6, -1],
+    ['fractional leading', 1.5, 6],
+    ['fractional trailing', 6, 1.5],
+    ['NaN leading', Number.NaN, 6],
+    ['Infinity trailing', 6, Number.POSITIVE_INFINITY],
+  ])('rejects %s with a descriptive SplitStreamError', (_label, leading, trailing) => {
+    expect(() => truncateAddress(ADDRESS, leading, trailing)).toThrow(SplitStreamError);
+    expect(() => truncateAddress(ADDRESS, leading, trailing)).toThrow(/non-negative integer/);
   });
 });
 

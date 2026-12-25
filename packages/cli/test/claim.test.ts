@@ -171,6 +171,8 @@ describe('runClaim', () => {
     expect(printed).toContain('Signing method: local');
     expect(printed).toContain(HASH);
     expect(printed).toContain(`https://stellar.expert/explorer/testnet/tx/${HASH}`);
+    expect(printed).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
+    expect(printed).not.toContain('Run `splitstream claim --cycle');
   });
 
   it('keeps a bigint cycle id exact through the claim flow', async () => {
@@ -274,6 +276,7 @@ describe('runClaim', () => {
 
     expect(built).toEqual(['credit_claim']);
     expect(output()).toContain('Skipping withdraw');
+    expect(output()).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
   });
 
   it('prints the preflight plan and exits without touching a wallet or transaction in dry-run mode', async () => {
@@ -421,7 +424,7 @@ describe('runClaim', () => {
 
     await expect(
       runClaim(baseFlags(manifest), { client, confirm: async () => true }),
-    ).rejects.toThrow(/already claimed cycle 7/);
+    ).rejects.toThrow(`splitstream withdraw --contributor ${ADDRESS_A}`);
     expect(built).toEqual([]);
   });
 

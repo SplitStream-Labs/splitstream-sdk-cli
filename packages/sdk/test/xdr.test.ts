@@ -276,6 +276,27 @@ describe('scValToHexOrNull', () => {
     );
   });
 
+  it('rejects non-hex strings instead of text-encoding them', () => {
+    expect(() => scValToHexOrNull(nativeToScVal('not a root', { type: 'string' }), 'root')).toThrow(
+      SplitStreamError,
+    );
+    expect(() => scValToHexOrNull(nativeToScVal('not a root', { type: 'string' }), 'root')).toThrow(
+      /even-length hex string/,
+    );
+    expect(() => scValToHexOrNull(nativeToScVal('abc', { type: 'string' }), 'root')).toThrow(
+      SplitStreamError,
+    );
+  });
+
+  it('rejects empty strings', () => {
+    expect(() => scValToHexOrNull(nativeToScVal('', { type: 'string' }), 'root')).toThrow(
+      SplitStreamError,
+    );
+    expect(() => scValToHexOrNull(nativeToScVal('', { type: 'string' }), 'root')).toThrow(
+      /empty string/,
+    );
+  });
+
   it('rejects numeric ScVals instead of coercing them to hex', () => {
     expect(() => scValToHexOrNull(nativeToScVal(7n, { type: 'u64' }), 'root')).toThrow(
       SplitStreamError,

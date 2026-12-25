@@ -2,7 +2,6 @@ import {
   SplitStreamClient,
   buildClaimProof,
   formatTokenAmount,
-  isClaimWindowOpen,
   truncateAddress,
   type CycleId,
   type CycleInfo,
@@ -18,6 +17,11 @@ import {
   requireChainConfig,
   type ChainConfig,
 } from '../config.js';
+import {
+  isClaimWindowOpenWithClock,
+  resolveClaimWindowClock,
+  type ClaimWindowClock,
+} from '../claimClock.js';
 import { cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
@@ -203,9 +207,9 @@ async function submitTransaction(
   return result.hash;
 }
 
-function claimsOpenText(info: CycleInfo): string {
+function claimsOpenText(info: CycleInfo, clock: ClaimWindowClock): string {
   if (info.claimsStarted) return 'yes (a claim has already started) — root is final';
-  if (isClaimWindowOpen(info)) return 'yes';
+  if (isClaimWindowOpenWithClock(info, clock)) return 'yes';
   return `no — challenge window ends ${new Date(Number(info.claimsOpenAt) * 1000).toISOString()}`;
 }
 
@@ -343,6 +347,7 @@ async function executeClaim(
     );
   }
 
+  const claimClock = await resolveClaimWindowClock(client);
   const manifestTotal = loaded.manifest.entries.reduce((sum, entry) => sum + entry.amount, 0n);
   const plan: ClaimPlan = {
     chain,
@@ -374,7 +379,8 @@ async function executeClaim(
     throw new ClaimRefusal(
       'ALREADY_CLAIMED',
       `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+        `Use \`splitstream withdraw --contributor ${plan.contributor}\` to withdraw the credited balance, or ` +
+        '`splitstream status --contributor <address>` to see the current balance and vesting schedule.',
     );
   }
 
@@ -391,7 +397,7 @@ async function executeClaim(
     rootMatches: plan.rootMatches,
     onChainRoot: plan.onChainRoot,
     onChainRootMatches: plan.onChainRootMatches,
-    claimsOpen: isClaimWindowOpen(plan.cycleInfo),
+    claimsOpen: isClaimWindowOpenWithClock(plan.cycleInfo, claimClock),
     claimsOpenAt: new Date(Number(plan.cycleInfo.claimsOpenAt) * 1000).toISOString(),
   };
 
@@ -413,7 +419,7 @@ async function executeClaim(
         ['manifest total', `${formatTokenAmount(plan.manifestTotal, plan.tokenDecimals)} tokens`],
         ['on-chain total', `${formatTokenAmount(plan.onChainTotal, plan.tokenDecimals)} tokens`],
         ['total check', plan.onChainTotalMatches ? 'matches' : 'MISMATCH'],
-        ['claims open', claimsOpenText(plan.cycleInfo)],
+        ['claims open', claimsOpenText(plan.cycleInfo, claimClock)],
       ],
     )}\n`,
   );
@@ -471,15 +477,15 @@ async function executeClaim(
 
   // A posted root sits in a 24-hour challenge window before claims open. The
   // contract is the authority, but refusing here avoids a guaranteed failure.
-  if (!isClaimWindowOpen(plan.cycleInfo) && flags.force !== true) {
+  if (!isClaimWindowOpenWithClock(plan.cycleInfo, claimClock) && flags.force !== true) {
     throw new ClaimRefusal(
       'CHALLENGE_WINDOW_OPEN',
       `cycle ${plan.cycleId} is still in its 24-hour challenge window; claims open at ` +
-        `${claimsOpenText(plan.cycleInfo)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
+        `${claimsOpenText(plan.cycleInfo, claimClock)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
         'Wait for the window to elapse, or pass --force to submit anyway.',
     );
   }
-  if (!isClaimWindowOpen(plan.cycleInfo)) {
+  if (!isClaimWindowOpenWithClock(plan.cycleInfo, claimClock)) {
     log(
       warn('challenge window is still open; submitting because --force was passed.\n'),
     );
@@ -529,7 +535,8 @@ async function executeClaim(
   // Step two is a separate transaction with its own signature. Contributors
   // usually want both, so offer it immediately - but never merge the steps.
   if (flags.withdraw === false) {
-    log(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n'));
+    log(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n' +
+      `Run \`splitstream withdraw --contributor ${plan.contributor}\` to move it out later.\n`));
     return;
   }
 
@@ -547,8 +554,8 @@ async function executeClaim(
     ));
   if (!wantsWithdraw) {
     log(
-      note('\nFine - the balance is credited. Run `splitstream claim --cycle ' + plan.cycleId + '` again, ' +
-        'or call withdraw later, to move it out.\n'),
+      note(`\nThe balance is credited. Run \`splitstream withdraw --contributor ${plan.contributor}\` ` +
+        'to move it out later.\n'),
     );
     return;
   }

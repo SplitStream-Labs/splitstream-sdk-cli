@@ -50,6 +50,7 @@ npm run typecheck      # type-checks both workspaces without emitting
 npm test               # runs both workspaces' vitest suites
 npm run test:coverage  # runs tests with v8 coverage and enforces thresholds
 npm run pack:check     # verifies npm pack --dry-run tarball contents after build
+npm run check:packages # rebuilds, packs, and smoke-tests both tarballs
 npm run version:check  # checks SDK, CLI and latest CHANGELOG heading agree
 npm run audit:check    # fails on unallowlisted high/critical dependency advisories
 # Live Testnet smoke test (off by default; free reads only, nothing is signed)
@@ -61,6 +62,19 @@ Run the CLI straight from the build output:
 ```bash
 node packages/cli/dist/index.js --help
 ```
+
+CI runs typecheck, tests, build and packaging checks on Node 20 and 24, with
+separate npm download cache keys for each major. `.nvmrc` stays on 24 for local
+development. Use a current patch release of the selected Node major.
+
+Both workspaces have a `prepack` lifecycle: `npm pack` and `npm publish` clean,
+typecheck, test and rebuild the package before creating its tarball. The CLI
+also builds the workspace SDK first. Run these commands from this monorepo
+with development dependencies installed; do not pass `--ignore-scripts` when
+releasing. `npm run check:packages` starts with missing/stale build output,
+packs both workspaces, verifies their runtime and type entrypoints, and installs
+the tarballs in a temporary consumer to import the SDK and run CLI help. It
+needs npm registry access and `tar`; it does not publish anything.
 
 ## Testing
 

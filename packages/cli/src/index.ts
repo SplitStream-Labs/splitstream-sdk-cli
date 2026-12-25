@@ -12,6 +12,7 @@ import { registerReportCommand } from './commands/report.js';
 import { registerSimulateCommand } from './commands/simulate.js';
 import { registerStatusCommand } from './commands/status.js';
 import { registerVerifyCommand } from './commands/verify.js';
+import { registerWithdrawCommand } from './commands/withdraw.js';
 import { printError } from './output.js';
 
 /**
@@ -51,6 +52,7 @@ export function buildProgram(): Command {
   registerStatusCommand(program);
   registerClaimCommand(program);
   registerClaimVestedCommand(program);
+  registerWithdrawCommand(program);
   registerDoctorCommand(program);
   registerReportCommand(program);
   registerVerifyCommand(program);
@@ -64,6 +66,7 @@ export function buildProgram(): Command {
       '  splitstream status --contributor GABC...XYZ',
       '  splitstream claim --cycle 3 --manifest manifests/cycle-3.json',
       '  splitstream claim-vested --contributor GABC...XYZ',
+      '  splitstream withdraw --contributor GABC...XYZ',
       '  splitstream doctor --json',
       '  splitstream report --cycle 3 --manifest manifests/cycle-3.json',
       '  splitstream verify --manifest manifests/cycle-3.json',

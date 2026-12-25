@@ -34,10 +34,14 @@ export function bytesToHex(bytes: Uint8Array): string {
 export function hexToBytes(value: string, context = 'hex value'): Uint8Array {
   const normalized = value.startsWith('0x') || value.startsWith('0X') ? value.slice(2) : value;
   if (normalized.length % 2 !== 0) {
-    throw new Error(`${context} must have an even number of hex characters`);
+    throw new SplitStreamError(`${context} must have an even number of hex characters`, {
+      details: `context=${context}`,
+    });
   }
   if (!/^[0-9a-fA-F]*$/.test(normalized)) {
-    throw new Error(`${context} contains non-hex characters`);
+    throw new SplitStreamError(`${context} contains non-hex characters`, {
+      details: `context=${context}`,
+    });
   }
   const out = new Uint8Array(normalized.length / 2);
   for (let i = 0; i < out.length; i += 1) {
