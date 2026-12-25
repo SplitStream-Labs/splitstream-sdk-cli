@@ -205,12 +205,18 @@ export function scValToHexOrNull(value: xdr.ScVal, what: string): string | null 
   if (native === null || native === undefined) return null;
   if (native instanceof Uint8Array) return bytesToHex(native);
   if (typeof native === 'string') {
-    const trimmed = native.trim();
-    if (trimmed === '') return null;
-    if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
-      return trimmed.toLowerCase();
+    if (native === '') {
+      throw new SplitStreamError(
+        `${what} returned an empty string; expected bytes or an even-length hex string`,
+      );
     }
-    return bytesToHex(new TextEncoder().encode(trimmed));
+    if (/^[0-9a-fA-F]+$/.test(native) && native.length % 2 === 0) {
+      return native.toLowerCase();
+    }
+    throw new SplitStreamError(
+      `${what} was expected to be bytes or an even-length hex string, received a non-hex string`,
+      { details: `value=${JSON.stringify(native)}` },
+    );
   }
   if (typeof native === 'bigint' || typeof native === 'number') {
     throw new SplitStreamError(

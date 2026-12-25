@@ -187,13 +187,16 @@ describe('hexToBytes', () => {
     expect(() => hexToBytes('zz', 'merkle root')).toThrow('merkle root contains non-hex characters');
   });
 
-  it('throws plain Error, not a subclass', () => {
+  it('throws SplitStreamError with the context included', () => {
     try {
-      hexToBytes('zz');
+      hexToBytes('zz', 'merkle root');
       expect.unreachable();
     } catch (error) {
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).constructor).toBe(Error);
+      expect(error).toBeInstanceOf(SplitStreamError);
+      expect((error as Error).name).toBe('SplitStreamError');
+      expect((error as Error).message).toContain('merkle root');
+      expect((error as SplitStreamError).details).toContain('merkle root');
     }
+    expect(() => hexToBytes('abc', 'proof')).toThrow(SplitStreamError);
   });
 });
