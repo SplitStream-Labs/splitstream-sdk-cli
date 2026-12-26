@@ -68,11 +68,9 @@ interface ConfigFile {
  * Keys we refuse to read from a config file. A key in a file is a key that can
  * be committed, copied into a Docker image, or shared in a support thread.
  */
-const FORBIDDEN_CONFIG_FILE_KEYS = [
-  'devSecretKey',
-  'dev_secret_key',
-  'secretKey',
-  'secret_key',
+const FORBIDDEN_CONFIG_FILE_KEYS = new Set([
+  'devsecretkey',
+  'secretkey',
   'secret',
   'seed',
   'stellarSecret',
