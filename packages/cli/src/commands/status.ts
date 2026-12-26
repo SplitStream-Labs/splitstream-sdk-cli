@@ -1,5 +1,6 @@
 import {
   SplitStreamClient,
+  computeManifestRoot,
   formatTokenAmount,
   formatTokenAmountWithSeparators,
   isValidStellarAddress,
@@ -82,6 +83,28 @@ export interface ContributorStatus {
   readonly challengeCycles: readonly CycleId[];
 }
 
+/**
+ * Overall verdict of a manifest root check.
+ *
+ * - `match`: the rows hash to the published root and the vault stores that root
+ * - `mismatch`: the rows, the published root and the vault disagree somewhere
+ * - `unposted`: the manifest's cycle is displayed but has no root on-chain
+ * - `unchecked`: the manifest's cycle is not among the displayed cycles
+ */
+export type ManifestRootStatus = 'match' | 'mismatch' | 'unposted' | 'unchecked';
+
+export interface ManifestRootCheck {
+  readonly status: ManifestRootStatus;
+  /** Root published in the manifest (`merkleRoot`). */
+  readonly manifestRoot: string;
+  /** Root recomputed from the manifest's rows, or null when they cannot be hashed. */
+  readonly recomputedRoot: string | null;
+  /** Root stored by the vault, or null when unposted or not checked. */
+  readonly onChainRoot: string | null;
+  /** Whether the manifest's cycle was read from the chain by this run. */
+  readonly onChainChecked: boolean;
+}
+
 export interface ManifestSummary {
   readonly source: string;
   readonly cycleId: CycleId;
@@ -89,6 +112,7 @@ export interface ManifestSummary {
   readonly totalIssuesClosed: number;
   readonly contributorCount: number;
   readonly dustRemainder: bigint;
+  readonly rootCheck: ManifestRootCheck;
   readonly manifest: Manifest;
 }
 
@@ -145,6 +169,48 @@ export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd())
     if (id >= 0n) ids.push(cycleIdFromBigInt(id));
   }
   return ids;
+}
+
+function recomputeRoot(manifest: Manifest): string | null {
+  try {
+    return computeManifestRoot(manifest);
+  } catch {
+    // A manifest with no rows (or rows the leaf encoder rejects) has no tree to
+    // compare; the caller reports that as a mismatch rather than crashing.
+    return null;
+  }
+}
+
+/**
+ * Compares a manifest's published root with the tree recomputed from its rows
+ * and, when the manifest's cycle is among `cycles`, with the vault's root.
+ *
+ * Only the cycles already read for display are consulted, so this never makes
+ * an extra RPC call. A disagreement anywhere wins over "unposted" and
+ * "unchecked": a manifest whose rows do not hash to its own root is wrong no
+ * matter what the chain says.
+ */
+export function checkManifestRoot(
+  manifest: Manifest,
+  cycles: readonly CycleStatus[],
+): ManifestRootCheck {
+  const manifestRoot = manifest.merkleRoot;
+  const recomputedRoot = recomputeRoot(manifest);
+  const displayed = cycles.find((cycle) => cycle.cycleId === manifest.cycleId);
+  const onChainRoot = displayed?.info?.root ?? null;
+
+  let status: ManifestRootStatus;
+  if (recomputedRoot !== manifestRoot) {
+    status = 'mismatch';
+  } else if (displayed === undefined) {
+    status = 'unchecked';
+  } else if (onChainRoot === null) {
+    status = 'unposted';
+  } else {
+    status = onChainRoot === manifestRoot ? 'match' : 'mismatch';
+  }
+
+  return { status, manifestRoot, recomputedRoot, onChainRoot, onChainChecked: displayed !== undefined };
 }
 
 /** Reads everything `status` prints. Separated from printing so it is testable. */
@@ -242,6 +308,7 @@ export async function collectStatus(
       totalIssuesClosed: loaded.manifest.totalIssuesClosed,
       contributorCount: loaded.manifest.entries.length,
       dustRemainder: loaded.manifest.dustRemainder,
+      rootCheck: checkManifestRoot(loaded.manifest, cycles),
       manifest: loaded.manifest,
     };
   } catch (error) {
@@ -283,6 +350,56 @@ export function cycleStatusText(
   if (isClaimWindowOpenWithClock(cycle.info, clock)) return `${replaced}claims open`;
   const opensAt = new Date(Number(cycle.info.claimsOpenAt) * 1000).toISOString();
   return `${replaced}challenge window (opens ${opensAt})`;
+}
+
+/** Short form of a root check for the summary table. */
+export function rootCheckText(check: ManifestRootCheck): string {
+  switch (check.status) {
+    case 'match':
+      return 'matches the on-chain root';
+    case 'mismatch':
+      return 'MISMATCH';
+    case 'unposted':
+      return 'no root posted on-chain';
+    case 'unchecked':
+      return 'not checked against the chain';
+  }
+}
+
+/**
+ * Explains every problem a root check found, one sentence each, so a stale or
+ * tampered manifest is never presented as the last known cycle without comment.
+ */
+export function rootCheckWarnings(check: ManifestRootCheck, cycleId: number): string[] {
+  const warnings: string[] = [];
+
+  if (check.recomputedRoot === null) {
+    warnings.push(
+      `the cycle ${cycleId} manifest rows could not be hashed into a Merkle tree, so its published ` +
+        `root (${check.manifestRoot}) cannot be verified.`,
+    );
+  } else if (check.recomputedRoot !== check.manifestRoot) {
+    warnings.push(
+      `the cycle ${cycleId} manifest root (${check.manifestRoot}) does not match the tree recomputed ` +
+        `from its own rows (${check.recomputedRoot}). The manifest has been edited or was generated ` +
+        'by a diverged scheme; do not rely on these numbers.',
+    );
+  }
+
+  if (check.onChainChecked && check.onChainRoot === null) {
+    warnings.push(
+      `cycle ${cycleId} has no root posted on-chain. The summary comes from the manifest only and ` +
+        'nothing in it is claimable until the root is relayed.',
+    );
+  } else if (check.onChainRoot !== null && check.onChainRoot !== check.manifestRoot) {
+    warnings.push(
+      `the cycle ${cycleId} on-chain root (${check.onChainRoot}) does not match the manifest root ` +
+        `(${check.manifestRoot}). The manifest is stale or the root was challenged and replaced; ` +
+        'claims built from it would fail with InvalidProof.',
+    );
+  }
+
+  return warnings;
 }
 
 export function printStatus(result: StatusResult): void {
@@ -373,6 +490,7 @@ export function printStatus(result: StatusResult): void {
   }
 
   if (result.manifest) {
+    const { rootCheck } = result.manifest;
     process.stdout.write(
       `${heading(`Last known cycle ${result.manifest.cycleId}`)}\n${renderTable(
         ['metric', 'value'],
@@ -385,6 +503,17 @@ export function printStatus(result: StatusResult): void {
         ],
       )}\n`,
     );
+    for (const message of rootCheckWarnings(rootCheck, result.manifest.cycleId)) {
+      process.stdout.write(`${warn(message)}\n`);
+    }
+    if (!rootCheck.onChainChecked) {
+      process.stdout.write(
+        note(
+          `Cycle ${result.manifest.cycleId} is outside the cycles shown above, so its root was not ` +
+            `compared with the vault. Run \`splitstream status --cycle ${result.manifest.cycleId}\` to check it.\n`,
+        ),
+      );
+    }
     process.stdout.write(
       note(
         `Run \`splitstream report --cycle ${result.manifest.cycleId} --manifest <path>\` for the per-contributor breakdown.\n\n`,
@@ -439,6 +568,7 @@ export function serializeStatus(result: StatusResult): string {
             totalIssuesClosed: result.manifest.totalIssuesClosed,
             contributorCount: result.manifest.contributorCount,
             dustRemainder: result.manifest.dustRemainder.toString(),
+            rootCheck: result.manifest.rootCheck,
           }
         : null,
       contributor: result.contributor

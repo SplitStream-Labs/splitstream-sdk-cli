@@ -6,9 +6,11 @@ import { SplitStreamClient, type CycleId, type CycleInfo } from '@splitstream/sd
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  checkManifestRoot,
   collectStatus,
   cycleStatusText,
   resolveCycleIds,
+  rootCheckWarnings,
   serializeStatus,
   type StatusFlags,
 } from '../src/commands/status.js';
@@ -17,6 +19,8 @@ import {
   ADDRESS_STRANGER,
   TOKEN_ID,
   VAULT_ID,
+  buildManifest,
+  fixtureRoot,
   manifestDirectory,
   writeManifestFile,
 } from './fixtures.js';
@@ -251,6 +255,161 @@ describe('collectStatus', () => {
       collectStatus(client, { cycle: '3', contributor: 'GABC' }, META),
     ).rejects.toThrow(/GABC/);
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('manifest root check', () => {
+  /** A client whose cycle 3 stores exactly the root the fixture rows hash to. */
+  const postedClient = () =>
+    fakeClient({
+      getCycleInfo: async (cycleId: number) =>
+        cycleId === 3 ? { ...INFO_3, root: fixtureRoot() } : null,
+    });
+
+  it('reports a match when rows, manifest root and on-chain root agree', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const result = await collectStatus(postedClient(), flags, META);
+
+    const check = result.manifest?.rootCheck;
+    expect(check).toEqual({
+      status: 'match',
+      manifestRoot: fixtureRoot(),
+      recomputedRoot: fixtureRoot(),
+      onChainRoot: fixtureRoot(),
+      onChainChecked: true,
+    });
+    expect(rootCheckWarnings(check!, 3)).toEqual([]);
+  });
+
+  it('flags a stale manifest whose root differs from the on-chain root', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+
+    const check = result.manifest!.rootCheck;
+    expect(check.status).toBe('mismatch');
+    expect(check.recomputedRoot).toBe(check.manifestRoot);
+    expect(check.onChainRoot).toBe(ROOT_3);
+
+    const warnings = rootCheckWarnings(check, 3);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/on-chain root .* does not match the manifest root/);
+  });
+
+  it('flags a tampered manifest even when its published root matches the chain', async () => {
+    const tampered = 'cd'.repeat(32);
+    const client = fakeClient({
+      getCycleInfo: async (cycleId: number) => (cycleId === 3 ? { ...INFO_3, root: tampered } : null),
+    });
+    const flags: StatusFlags = {
+      cycle: '3',
+      manifest: writeManifestFile({ cycleId: 3, merkleRoot: tampered }),
+    };
+    const result = await collectStatus(client, flags, META);
+
+    const check = result.manifest!.rootCheck;
+    expect(check.status).toBe('mismatch');
+    expect(check.recomputedRoot).toBe(fixtureRoot());
+    expect(check.onChainRoot).toBe(tampered);
+
+    const warnings = rootCheckWarnings(check, 3);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/does not match the tree recomputed from its own rows/);
+  });
+
+  it('warns when the manifest cycle has no root posted on-chain', async () => {
+    const flags: StatusFlags = { cycle: '9', manifest: writeManifestFile({ cycleId: 9 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+
+    const check = result.manifest!.rootCheck;
+    expect(check.status).toBe('unposted');
+    expect(check.onChainRoot).toBeNull();
+    expect(check.onChainChecked).toBe(true);
+    expect(rootCheckWarnings(check, 9)).toEqual([
+      expect.stringMatching(/cycle 9 has no root posted on-chain/),
+    ]);
+  });
+
+  it('does not compare against the chain when the manifest cycle is not displayed', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 7 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+
+    const check = result.manifest!.rootCheck;
+    expect(check.status).toBe('unchecked');
+    expect(check.onChainChecked).toBe(false);
+    expect(check.onChainRoot).toBeNull();
+    expect(rootCheckWarnings(check, 7)).toEqual([]);
+  });
+
+  it('treats a manifest with no rows as unverifiable rather than throwing', () => {
+    const manifest = { ...buildManifest({ cycleId: 3 }), entries: [] };
+    const check = checkManifestRoot(manifest, [{ cycleId: 3, info: INFO_3, hasClaimed: null }]);
+
+    expect(check.status).toBe('mismatch');
+    expect(check.recomputedRoot).toBeNull();
+    expect(rootCheckWarnings(check, 3)[0]).toMatch(/could not be hashed/);
+  });
+
+  it('includes the root check in the JSON output', async () => {
+    const flags: StatusFlags = { cycle: '9', manifest: writeManifestFile({ cycleId: 9 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+    const parsed = JSON.parse(serializeStatus(result)) as { manifest: Record<string, unknown> };
+    expect(parsed.manifest.rootCheck).toMatchObject({ status: 'unposted', onChainRoot: null });
+  });
+});
+
+describe('printStatus', () => {
+  const spies: ReturnType<typeof vi.spyOn>[] = [];
+
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  function captureStdout(): () => string {
+    const chunks: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    spies.push(spy);
+    return () => chunks.join('');
+  }
+
+  it('prints a warning next to the summary when the manifest is stale', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+
+    const output = captureStdout();
+    printStatus(result);
+
+    expect(output()).toContain('Last known cycle 3');
+    expect(output()).toContain('MISMATCH');
+    expect(output()).toMatch(/WARNING.*on-chain root/);
+  });
+
+  it('prints no root warning when everything matches', async () => {
+    const client = fakeClient({
+      getCycleInfo: async (cycleId: number) =>
+        cycleId === 3 ? { ...INFO_3, root: fixtureRoot() } : null,
+    });
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 3 }) };
+    const result = await collectStatus(client, flags, META);
+
+    const output = captureStdout();
+    printStatus(result);
+
+    expect(output()).toContain('matches the on-chain root');
+    expect(output()).not.toContain('WARNING');
+  });
+
+  it('tells the operator how to check a manifest outside the displayed cycles', async () => {
+    const flags: StatusFlags = { cycle: '3', manifest: writeManifestFile({ cycleId: 7 }) };
+    const result = await collectStatus(fakeClient(), flags, META);
+
+    const output = captureStdout();
+    printStatus(result);
+
+    expect(output()).toContain('not checked against the chain');
+    expect(output()).toContain('splitstream status --cycle 7');
   });
 });
 
