@@ -3,7 +3,6 @@ import {
   computeManifestRoot,
   formatTokenAmount,
   formatTokenAmountWithSeparators,
-  isClaimWindowOpen,
   isValidStellarAddress,
   truncateAddress,
   type CycleId,
@@ -13,6 +12,12 @@ import {
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import {
+  isClaimWindowOpenWithClock,
+  localClaimWindowClock,
+  resolveClaimWindowClock,
+  type ClaimWindowClock,
+} from '../claimClock.js';
 import { mapWithConcurrency } from '../concurrency.js';
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
@@ -127,6 +132,8 @@ export interface StatusResult {
   readonly vestingReserved: bigint;
   readonly cycles: readonly CycleStatus[];
   readonly contributor: ContributorStatus | null;
+  /** Clock used to classify cycles against the challenge window. */
+  readonly claimClock: ClaimWindowClock;
   readonly manifest: ManifestSummary | null;
   /** A malformed manifest is reported, never mistaken for a missing one. */
   readonly manifestError: string | null;
@@ -237,6 +244,7 @@ export async function collectStatus(
   ]);
   const cycleIds = resolveCycleIds(flags, cwd);
   const concurrency = parseConcurrency(flags.concurrency);
+  const claimClock = await resolveClaimWindowClock(client);
 
   const cycles: CycleStatus[] = await mapWithConcurrency(
     cycleIds,
@@ -266,13 +274,17 @@ export async function collectStatus(
       pendingCycles: cycles
         .filter(
           (entry) =>
-            entry.info !== null && entry.hasClaimed === false && isClaimWindowOpen(entry.info),
+            entry.info !== null &&
+            entry.hasClaimed === false &&
+            isClaimWindowOpenWithClock(entry.info, claimClock),
         )
         .map((entry) => entry.cycleId),
       challengeCycles: cycles
         .filter(
           (entry) =>
-            entry.info !== null && entry.hasClaimed === false && !isClaimWindowOpen(entry.info),
+            entry.info !== null &&
+            entry.hasClaimed === false &&
+            !isClaimWindowOpenWithClock(entry.info, claimClock),
         )
         .map((entry) => entry.cycleId),
     };
@@ -317,6 +329,7 @@ export async function collectStatus(
     vestingReserved,
     cycles,
     contributor,
+    claimClock,
     manifest,
     manifestError,
   };
@@ -327,11 +340,14 @@ function shortRoot(root: string | null): string {
 }
 
 /** One-word state of a posted cycle, including the challenge window. */
-export function cycleStatusText(cycle: CycleStatus): string {
+export function cycleStatusText(
+  cycle: CycleStatus,
+  clock: ClaimWindowClock = localClaimWindowClock(),
+): string {
   if (cycle.info === null) return 'not posted';
   const replaced = cycle.info.replaced ? 'replaced; ' : '';
   if (cycle.info.claimsStarted) return `${replaced}claims started`;
-  if (isClaimWindowOpen(cycle.info)) return `${replaced}claims open`;
+  if (isClaimWindowOpenWithClock(cycle.info, clock)) return `${replaced}claims open`;
   const opensAt = new Date(Number(cycle.info.claimsOpenAt) * 1000).toISOString();
   return `${replaced}challenge window (opens ${opensAt})`;
 }
@@ -419,7 +435,7 @@ export function printStatus(result: StatusResult): void {
         ['cycle', 'status', 'root', ...(result.contributor ? ['claimed'] : [])],
         result.cycles.map((cycle) => [
           String(cycle.cycleId),
-          cycleStatusText(cycle),
+          cycleStatusText(cycle, result.claimClock),
           shortRoot(cycle.info?.root ?? null),
           ...(result.contributor
             ? [cycle.hasClaimed === null ? '-' : cycle.hasClaimed ? 'yes' : 'no']
@@ -521,9 +537,11 @@ export function printStatus(result: StatusResult): void {
 
 /** JSON-safe projection of a status result. */
 export function serializeStatus(result: StatusResult): string {
+  const { claimClock, ...serializable } = result;
+  void claimClock;
   return JSON.stringify(
     {
-      ...result,
+      ...serializable,
       reserveBalance: result.reserveBalance.toString(),
       availableFunds: result.availableFunds.toString(),
       totalCredited: result.totalCredited.toString(),

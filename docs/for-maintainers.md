@@ -21,6 +21,13 @@ never committed.
 | `GITHUB_TOKEN` | Optional; raises `simulate`'s GitHub rate limit |
 | `SPLITSTREAM_CONFIG` | Optional path to a JSON config file |
 
+The chain variables above (`RPC_URL`, `NETWORK_PASSPHRASE`, `VAULT_CONTRACT_ID`,
+`TOKEN_CONTRACT_ID`) can all be supplied as CLI flags
+(`--rpc-url`, `--network-passphrase`, `--vault`, `--token`) on the chain
+touching commands. `GITHUB_TOKEN` and `SPLITSTREAM_CONFIG` have no CLI flag and
+are read only from the environment; `SPLITSTREAM_DEV_SECRET_KEY` is env-only
+by policy and is never accepted from a flag or a config file.
+
 Contract ids are validated as real Soroban ids, checksum included. When several
 are missing, the command lists them all at once rather than failing one at a
 time.
@@ -56,9 +63,15 @@ it is safe to run against any repository.
   used.
 - **The pool** comes from `--pool <amount>` (whole tokens) or from a manifest via
   `--cycle`/`--manifest`. With neither, the command stops and says so.
-- **`--map <path>`** is a JSON object of `handle -> Stellar address`. Unmapped
-  contributors are listed under the table as a warning, because they cannot be
-  paid until the registry carries their address.
+- **`--map <path>`** is a JSON object of `handle -> Stellar address`. Keys are
+  normalized before matching (whitespace trimmed, lowercased, leading `@`
+  removed), so `"@Alice"`, `"alice"` and `" Alice "` all resolve the contributor
+  `Alice`; two keys that normalize to the same handle with different addresses
+  are rejected. Every address must be a valid `G...` Stellar account, and two
+  handles mapped to one address are rejected because that would show two
+  payouts to the same account. Unmapped contributors are listed under the table
+  as a warning, because they cannot be paid until the registry carries their
+  address.
 - **`--decimals <n>`** (default `7`) is used for display and for parsing
   `--pool`. Token decimals belong to the token contract, which `simulate` never
   reads; the manifest does not carry them either.

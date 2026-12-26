@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 
+import { isValidStellarAddress } from '@splitstream/sdk';
+
 /**
  * Count-based contribution ingest for `splitstream simulate`.
  *
@@ -243,16 +245,14 @@ export interface ContributorContribution {
 }
 
 /**
- * Normalizes a GitHub login for use as a map key, grouping case-insensitive
- * logins together (e.g. "Alice" and "alice" are the same contributor) while
- * preserving a display casing (first/most-common spelling).
+ * Normalizes a GitHub handle so equivalent spellings share one key: surrounding
+ * whitespace is trimmed, a leading `@` is dropped, and the result is lowercased
+ * (GitHub logins are case-insensitive). Address-map keys and every contributor
+ * lookup go through this, so `"  @Alice "` matches the contributor `"alice"`.
  */
-function normalizeGithubHandle(raw: string | null | undefined): string {
+export function normalizeGithubHandle(raw: string | null | undefined): string {
   if (!raw) return '';
-  const lower = raw.toLowerCase();
-  // Keep a display casing: use the raw string if it's the first occurrence,
-  // otherwise we'll track the most-common spelling elsewhere.
-  return lower;
+  return raw.trim().replace(/^@+/, '').toLowerCase();
 }
 
 /**
@@ -331,12 +331,62 @@ export interface EstimatedAllocation {
 }
 
 /**
+ * Builds a normalized handle -> address lookup from an address map.
+ *
+ * Keys are normalized with `normalizeGithubHandle`, so `"@Alice"`, `"alice"` and
+ * `" Alice "` all resolve to the same contributor. Every address is validated
+ * with the SDK's `isValidStellarAddress`, and two keys that normalize to the same
+ * handle but disagree on the address are rejected: silently picking one would
+ * pay the wrong account.
+ */
+function buildAddressLookup(
+  addressByHandle: Readonly<Record<string, string>>,
+): Map<string, string> {
+  const lookup = new Map<string, string>();
+  const originalHandles = new Map<string, string>();
+
+  for (const [handle, address] of Object.entries(addressByHandle)) {
+    const normalized = normalizeGithubHandle(handle);
+    if (normalized === '') continue;
+    if (typeof address !== 'string') {
+      throw new Error(
+        `estimateAllocations: the address for "${handle}" must be a string, received ${typeof address}`,
+      );
+    }
+    const trimmed = address.trim();
+    if (!isValidStellarAddress(trimmed)) {
+      throw new Error(
+        `estimateAllocations: the address for "${handle}" is not a valid Stellar account: "${address}"`,
+      );
+    }
+    const existing = lookup.get(normalized);
+    if (existing !== undefined && existing !== trimmed) {
+      throw new Error(
+        `estimateAllocations: conflicting addresses for handle "${normalized}": ` +
+          `"${originalHandles.get(normalized) ?? normalized}" maps to "${existing}" ` +
+          `but "${handle}" maps to "${trimmed}"`,
+      );
+    }
+    lookup.set(normalized, trimmed);
+    if (!originalHandles.has(normalized)) originalHandles.set(normalized, handle);
+  }
+
+  return lookup;
+}
+
+/**
  * Splits `poolAmount` across contributors with the frozen formula:
  *
  *   contributor_amount = floor(pool * contributor_issues_closed / total_issues_closed)
  *
  * Integer arithmetic only. The remainder that cannot be divided stays in the
  * pool as `dustRemainder`, matching the on-chain behaviour the manifest records.
+ *
+ * Addresses are looked up by normalized handle (see `normalizeGithubHandle`), so
+ * map keys match contributors regardless of casing, surrounding whitespace, or a
+ * leading `@`. Duplicate addresses are rejected: two handles sharing one Stellar
+ * account would show as two payouts to the same address, which the manifest and
+ * the contract refuse.
  *
  * Throws if `poolAmount` is negative, since negative allocations and misleading
  * dust are not valid.
@@ -351,6 +401,19 @@ export function estimateAllocations(
       `estimateAllocations: poolAmount must not be negative, received ${poolAmount}`,
     );
   }
+  const addressLookup = buildAddressLookup(addressByHandle);
+  const addressOwners = new Map<string, string>();
+  for (const [handle, address] of addressLookup) {
+    const owner = addressOwners.get(address);
+    if (owner !== undefined) {
+      throw new Error(
+        `estimateAllocations: duplicate Stellar address ${address} is mapped to multiple handles: ` +
+          `"${owner}" and "${handle}"`,
+      );
+    }
+    addressOwners.set(address, handle);
+  }
+
   const totalIssuesClosed = contributors.reduce((sum, entry) => sum + entry.issuesClosed, 0);
   if (totalIssuesClosed === 0) {
     return { allocations: [], dustRemainder: poolAmount, totalIssuesClosed: 0 };
@@ -362,7 +425,7 @@ export function estimateAllocations(
     const amount = (poolAmount * BigInt(entry.issuesClosed)) / denominator;
     return {
       github: entry.github,
-      address: addressByHandle[entry.github] ?? addressByHandle[`@${entry.github}`] ?? null,
+      address: addressLookup.get(normalizeGithubHandle(entry.github)) ?? null,
       issuesClosed: entry.issuesClosed,
       sharePercent: formatSharePercent(sharePer10k),
       amount,
@@ -417,11 +480,24 @@ export const SOROBAN_FEE_CONSTANTS = Object.freeze({
  * This exists so `splitstream simulate` can show a realistic number without
  * touching the chain. It is an estimate, not a quote - the authoritative number
  * comes from simulating the real transaction once the root is built.
+ *
+ * `contributorCount` must be a non-negative safe integer: a negative, fractional
+ * or non-finite count would produce negative instructions or nonsense ledger
+ * entry counts.
  */
 export function estimatePostCycleRootCost(
   contributorCount: number,
   options: { recordsPerContributor?: boolean } = {},
 ): CostEstimate {
+  if (
+    typeof contributorCount !== 'number' ||
+    !Number.isSafeInteger(contributorCount) ||
+    contributorCount < 0
+  ) {
+    throw new Error(
+      `estimatePostCycleRootCost: contributorCount must be a non-negative safe integer, received ${String(contributorCount)}`,
+    );
+  }
   const recordsPerContributor = options.recordsPerContributor ?? true;
   const constants = SOROBAN_FEE_CONSTANTS;
 
@@ -640,6 +716,21 @@ export async function fetchMergedPullRequests(
   return merged.slice(0, maxPrs);
 }
 
+/**
+ * Shape of a normalized `owner/name` slug. Owners use alphanumerics and
+ * hyphens; repository names may also use `.` and `_`. URL metacharacters
+ * (`?`, `#`, `%`, `&`, `=`, etc.) are rejected so the slug can be embedded in
+ * a URL path without changing its meaning.
+ */
+const REPO_SLUG_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+
+function normalizeRepoSlug(owner: string | undefined, repo: string | undefined): string | null {
+  if (!owner || !repo) return null;
+  if (repo === '.' || repo === '..') return null;
+  const slug = `${owner}/${repo}`;
+  return REPO_SLUG_RE.test(slug) ? slug : null;
+}
+
 /** Extracts `owner/name` from any GitHub remote URL form. */
 export function parseRepoSlug(remoteUrl: string): string | null {
   const trimmed = remoteUrl.trim();
@@ -658,8 +749,7 @@ export function parseRepoSlug(remoteUrl: string): string | null {
     if (segments.length !== 2) return null;
     const owner = segments[0];
     const repo = segments[1]?.replace(/\.git$/i, '');
-    if (!owner || !repo) return null;
-    return `${owner}/${repo}`;
+    return normalizeRepoSlug(owner, repo);
   }
 
   const sshMatch =
@@ -668,13 +758,11 @@ export function parseRepoSlug(remoteUrl: string): string | null {
     );
   if (sshMatch?.[1] && sshMatch[2]) {
     const repo = sshMatch[2].replace(/\.git$/i, '');
-    if (!repo) return null;
-    return `${sshMatch[1]}/${repo}`;
+    return normalizeRepoSlug(sshMatch[1], repo);
   }
 
   const bareMatch = /^([^/\s:@]+)\/([^/\s:@]+)$/.exec(trimmed);
-  if (!bareMatch?.[1] || !bareMatch[2]) return null;
-  return `${bareMatch[1]}/${bareMatch[2]}`;
+  return normalizeRepoSlug(bareMatch?.[1], bareMatch?.[2]);
 }
 
 /** Best-effort `origin` remote of the current repository, or null. */

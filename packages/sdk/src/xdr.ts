@@ -72,9 +72,40 @@ export function u64ToScVal(value: number | bigint): xdr.ScVal {
   return nativeToScVal(normalizeCycleId(value, 'u64'), { type: 'u64' });
 }
 
-/** Encodes an `i128` argument. Token amounts are always bigint. */
+const I128_MIN = -(2n ** 127n);
+const I128_MAX_EXCLUSIVE = 2n ** 127n;
+const I128_RANGE = '-(2^127) to 2^127 - 1';
+
+/**
+ * Encodes an `i128` argument. Token amounts are always bigint.
+ *
+ * The value is checked here so a non-bigint or an out-of-range value fails
+ * with a {@link SplitStreamError} naming the range, instead of an opaque
+ * stellar-sdk encode error.
+ *
+ * @throws {SplitStreamError} when `value` is not a bigint or is outside the i128 range
+ */
 export function i128ToScVal(value: bigint): xdr.ScVal {
+  if (typeof value !== 'bigint') {
+    throw new SplitStreamError(
+      `i128 value must be a bigint in the range [${I128_RANGE}], received ${describeValueArgument(value)}`,
+      { details: `value=${String(value)}` },
+    );
+  }
+  if (value < I128_MIN || value >= I128_MAX_EXCLUSIVE) {
+    throw new SplitStreamError(
+      `i128 value must be in the range [${I128_RANGE}], received ${value.toString()}`,
+      { details: `value=${value.toString()}` },
+    );
+  }
   return nativeToScVal(value, { type: 'i128' });
+}
+
+/** Describes a rejected scalar argument's runtime type for an error message. */
+function describeValueArgument(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  return `a non-bigint value (${typeof value})`;
 }
 
 /** Encodes a byte slice argument. */
@@ -174,12 +205,18 @@ export function scValToHexOrNull(value: xdr.ScVal, what: string): string | null 
   if (native === null || native === undefined) return null;
   if (native instanceof Uint8Array) return bytesToHex(native);
   if (typeof native === 'string') {
-    const trimmed = native.trim();
-    if (trimmed === '') return null;
-    if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
-      return trimmed.toLowerCase();
+    if (native === '') {
+      throw new SplitStreamError(
+        `${what} returned an empty string; expected bytes or an even-length hex string`,
+      );
     }
-    return bytesToHex(new TextEncoder().encode(trimmed));
+    if (/^[0-9a-fA-F]+$/.test(native) && native.length % 2 === 0) {
+      return native.toLowerCase();
+    }
+    throw new SplitStreamError(
+      `${what} was expected to be bytes or an even-length hex string, received a non-hex string`,
+      { details: `value=${JSON.stringify(native)}` },
+    );
   }
   if (typeof native === 'bigint' || typeof native === 'number') {
     throw new SplitStreamError(
@@ -202,12 +239,34 @@ export function isVoidScVal(value: xdr.ScVal): boolean {
  * Soroban reports contract failures as `Error(Contract, #N)` in diagnostics,
  * not in the transaction result code, so this scan is the only reliable way to
  * tell a caller *which* custom error the contract raised.
+ *
+ * When `contractId` is given, only events emitted by that contract are scanned.
+ * This keeps an unrelated contract error (for example from the token contract)
+ * from being reported as a SplitStream vault error.
+ *
+ * @param events - diagnostic events from the RPC response
+ * @param contractId - optional `C...` contract id to filter events by
+ * @throws {SplitStreamError} when `contractId` is not a valid contract id
  */
 export function findContractErrorCode(
   events: readonly xdr.DiagnosticEvent[] | undefined,
+  contractId?: string,
 ): number | null {
   if (!events) return null;
+  let target: string | null = null;
+  if (contractId !== undefined) {
+    if (typeof contractId !== 'string' || !StrKey.isValidContract(contractId)) {
+      throw new SplitStreamError(
+        `contractId filter must be a valid Stellar contract (C...) address, received ${describeAddressArgument(contractId)}`,
+      );
+    }
+    target = bytesToHex(StrKey.decodeContract(contractId));
+  }
   for (const event of events) {
+    if (target !== null) {
+      const eventContract = event.event.contractId;
+      if (!eventContract || bytesToHex(eventContract.toXdr()) !== target) continue;
+    }
     const body = event.event.body;
     const data = scanScValForContractError(body.v0.data);
     if (data !== null) return data;

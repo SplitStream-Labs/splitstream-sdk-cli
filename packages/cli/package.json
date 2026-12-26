@@ -27,6 +27,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "prepack": "npm run build -w @splitstream/sdk && npm run clean && npm run typecheck && npm test && npm run build",
     "clean": "rm -rf dist"
   },
   "dependencies": {

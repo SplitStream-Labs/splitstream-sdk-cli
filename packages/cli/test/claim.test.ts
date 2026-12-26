@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ADDRESS_A,
+  ADDRESS_B,
   ADDRESS_STRANGER,
   SECRET_A,
   TOKEN_ID,
@@ -134,6 +135,20 @@ describe('resolveClaimant', () => {
       }),
     ).resolves.toBe(ADDRESS_A);
   });
+
+  it('uses the hardware address instead of a stale dev key', async () => {
+    const readLedger = vi.fn(async () => ADDRESS_STRANGER);
+
+    await expect(
+      resolveClaimant({
+        devSecretKey: SECRET_A,
+        walletKind: 'hardware',
+        networkPassphrase: Networks.TESTNET,
+        readLedgerPublicKey: readLedger,
+      }),
+    ).resolves.toBe(ADDRESS_STRANGER);
+    expect(readLedger).toHaveBeenCalledOnce();
+  });
 });
 
 describe('runClaim', () => {
@@ -156,6 +171,8 @@ describe('runClaim', () => {
     expect(printed).toContain('Signing method: local');
     expect(printed).toContain(HASH);
     expect(printed).toContain(`https://stellar.expert/explorer/testnet/tx/${HASH}`);
+    expect(printed).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
+    expect(printed).not.toContain('Run `splitstream claim --cycle');
   });
 
   it('keeps a bigint cycle id exact through the claim flow', async () => {
@@ -259,6 +276,7 @@ describe('runClaim', () => {
 
     expect(built).toEqual(['credit_claim']);
     expect(output()).toContain('Skipping withdraw');
+    expect(output()).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
   });
 
   it('prints the preflight plan and exits without touching a wallet or transaction in dry-run mode', async () => {
@@ -406,8 +424,35 @@ describe('runClaim', () => {
 
     await expect(
       runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(`splitstream withdraw --contributor ${ADDRESS_A}`);
+    expect(built).toEqual([]);
+  });
+
+  it('reports already-claimed before a root mismatch, so a re-claim after root replacement is accurate', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7, merkleRoot: 'ff'.repeat(32) });
+    const { client, built, submitted } = fakeClient({ alreadyClaimed: true });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
     ).rejects.toThrow(/already claimed cycle 7/);
     expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('reports already-claimed before the challenge-window refusal', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted } = fakeClient({
+      alreadyClaimed: true,
+      postedAt: BigInt(Math.floor(Date.now() / 1000) + 3_600),
+    });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/already claimed cycle 7/);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
   });
 
   it('rejects a contributor that is not in the manifest', async () => {
@@ -463,6 +508,42 @@ describe('runClaim', () => {
 
     expect(submitted).toHaveLength(0);
     expect(output()).toContain('aborted before signing');
+  });
+
+  it('prompts for hardware before resolving the claimant with a stale dev key', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, submitted } = fakeClient({ contributor: ADDRESS_B });
+    const promptWallet = vi.fn(async () => 'hardware' as const);
+    const readLedger = vi.fn(async () => ADDRESS_B);
+    const signer = {
+      kind: 'hardware' as const,
+      label: 'Hardware',
+      getPublicKey: async () => ADDRESS_B,
+      sign: async () => 'signed',
+    };
+    const signerResolver = vi.fn(async () => signer);
+
+    await runClaim(
+      baseFlags(manifest, { wallet: undefined, withdraw: false }),
+      {
+        client,
+        confirm: async () => true,
+        promptWalletKind: promptWallet,
+        readLedgerPublicKey: readLedger,
+        resolveSigner: signerResolver as never,
+      },
+    );
+
+    expect(promptWallet).toHaveBeenCalledOnce();
+    expect(readLedger).toHaveBeenCalledOnce();
+    expect(signerResolver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'hardware',
+        expectedAddress: ADDRESS_B,
+      }),
+    );
+    expect(submitted).toHaveLength(1);
   });
 });
 

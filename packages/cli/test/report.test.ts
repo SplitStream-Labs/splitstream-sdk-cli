@@ -95,6 +95,36 @@ describe('generateReport', () => {
     expect(content).not.toContain(ADDRESS_A);
   });
 
+  it('normalizes prefixed and padded handles before display and sorting', () => {
+    const input: ReportEntry[] = [
+      { github: ' @linus ', address: ADDRESS_C, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: ' grace ', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: '@ada', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+    ];
+    const rows = report({ entries: input }).split('\n').filter((line) => line.startsWith('| @'));
+    expect(rows.map((line) => line.split(' | ')[0])).toEqual(['| @ada', '| @grace', '| @linus']);
+    expect(input[0]!.github).toBe(' @linus ');
+    expect(rows.join('\n')).not.toContain('@@');
+  });
+
+  it('preserves issue-count priority and sorts equivalent normalized handles deterministically', () => {
+    const input: ReportEntry[] = [
+      { github: ' @ada ', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: 'ada', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: ' @zebra ', address: ADDRESS_C, issuesClosed: 2, amount: 2n, claimed: false },
+    ];
+    const content = report({ entries: input });
+    expect(content).toBe(report({ entries: [...input].reverse() }));
+    expect(content.split('\n').find((line) => line.startsWith('| @'))).toContain('| @zebra |');
+  });
+
+  it('continues escaping table cells after normalization', () => {
+    const content = report({ entries: [
+      { github: ' @a|b\nname ', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+    ] });
+    expect(content).toContain('| @a\\|b name |');
+  });
+
   it('reports the dust remainder only when there is dust', () => {
     expect(report()).not.toContain('of dust remains in the vault');
     expect(report({ manifest: buildManifest({ cycleId: 3, dustRemainder: '3' }) })).toContain(
@@ -366,6 +396,26 @@ describe('runReport claim-status reads', () => {
   });
 });
 
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 describe('mapWithConcurrency', () => {
   it('preserves input order however the work interleaves', async () => {
     const results = await mapWithConcurrency([5, 1, 4, 2, 3], 2, async (value) => {
@@ -387,6 +437,103 @@ describe('mapWithConcurrency', () => {
     });
     expect(peak).toBeLessThanOrEqual(3);
     await expect(mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
+  });
+
+  it('enforces max in-flight count and preserves order with deferred promises', async () => {
+    const deferreds = Array.from({ length: 5 }, () => createDeferred<string>());
+    const started: number[] = [];
+    let inFlight = 0;
+    let peak = 0;
+
+    const run = mapWithConcurrency([0, 1, 2, 3, 4], 2, async (item) => {
+      started.push(item);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        return await deferreds[item]!.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+    expect(inFlight).toBe(2);
+
+    // Resolve item 1 before item 0 to verify out-of-order completion preserves result order.
+    deferreds[1]!.resolve('one');
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2]);
+    expect(inFlight).toBe(2);
+
+    deferreds[2]!.resolve('two');
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2, 3]);
+
+    deferreds[0]!.resolve('zero');
+    deferreds[3]!.resolve('three');
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2, 3, 4]);
+
+    deferreds[4]!.resolve('four');
+    await expect(run).resolves.toEqual(['zero', 'one', 'two', 'three', 'four']);
+    expect(peak).toBe(2);
+  });
+
+  it.each([0, -3])('coerces non-positive limit %i to sequential execution', async (limit) => {
+    const deferreds = Array.from({ length: 3 }, () => createDeferred<number>());
+    const started: number[] = [];
+    let inFlight = 0;
+    let peak = 0;
+
+    const run = mapWithConcurrency([0, 1, 2], limit, async (item) => {
+      started.push(item);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        return await deferreds[item]!.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await flushMicrotasks();
+    expect(started).toEqual([0]);
+    expect(inFlight).toBe(1);
+
+    deferreds[0]!.resolve(10);
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+
+    deferreds[1]!.resolve(20);
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2]);
+
+    deferreds[2]!.resolve(30);
+    await expect(run).resolves.toEqual([10, 20, 30]);
+    expect(peak).toBe(1);
+  });
+
+  it('propagates rejection and stops scheduling new work', async () => {
+    const deferreds = Array.from({ length: 5 }, () => createDeferred<number>());
+    const started: number[] = [];
+    const failure = new Error('boom at index 0');
+
+    const run = mapWithConcurrency([0, 1, 2, 3, 4], 2, async (item) => {
+      started.push(item);
+      return await deferreds[item]!.promise;
+    });
+
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+
+    deferreds[0]!.reject(failure);
+    await expect(run).rejects.toThrow(failure);
+
+    // Even after the other in-flight task settles, items 2..4 must not be scheduled.
+    deferreds[1]!.resolve(1);
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
   });
 });
 

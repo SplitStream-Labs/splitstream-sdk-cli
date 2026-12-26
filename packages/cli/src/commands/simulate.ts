@@ -18,6 +18,7 @@ import {
   extractClosingIssueRefs,
   fetchMergedPullRequests,
   inferRepoSlug,
+  normalizeGithubHandle,
   parseRepoSlug,
   type CostEstimate,
   type EstimatedAllocation,
@@ -154,10 +155,6 @@ export function buildSimulation(input: {
   };
 }
 
-function normalizeHandle(handle: string): string {
-  return handle.trim().replace(/^@+/, '').toLowerCase();
-}
-
 /** Reads a `{ "handle": "G..." }` address map, when one is supplied. */
 export function readAddressMap(path: string | undefined): Record<string, string> {
   if (!path) return {};
@@ -183,8 +180,12 @@ export function readAddressMap(path: string | undefined): Record<string, string>
   }
 
   const map: Record<string, string> = {};
+  const seen = new Map<string, { handle: string; address: string }>();
   for (const [handle, address] of Object.entries(parsed as Record<string, unknown>)) {
-    const normalized = normalizeHandle(handle);
+    const normalized = normalizeGithubHandle(handle);
+    if (normalized === '') {
+      throw new Error(`the address map at ${path} has an empty GitHub handle for "${handle}"`);
+    }
     if (typeof address !== 'string') {
       throw new Error(`the address map at ${path} has a non-string address for "${handle}"`);
     }
@@ -192,6 +193,14 @@ export function readAddressMap(path: string | undefined): Record<string, string>
     if (!isValidStellarAddress(trimmed)) {
       throw new Error(`the address map at ${path} has an invalid Stellar address for "${handle}": "${address}"`);
     }
+    const previous = seen.get(normalized);
+    if (previous !== undefined && previous.address !== trimmed) {
+      throw new Error(
+        `the address map at ${path} has conflicting entries for "${normalized}": ` +
+          `"${previous.handle}" maps to "${previous.address}" but "${handle}" maps to "${trimmed}"`,
+      );
+    }
+    if (previous === undefined) seen.set(normalized, { handle, address: trimmed });
     map[normalized] = trimmed;
     map[`@${normalized}`] = trimmed;
   }
