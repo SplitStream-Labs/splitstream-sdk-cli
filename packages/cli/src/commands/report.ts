@@ -5,6 +5,7 @@ import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 import {
   DEFAULT_REPORT_PATH,
   describeRootStatus,
@@ -57,11 +58,7 @@ function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required to generate a report');
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
-    throw new Error(`--cycle must be a non-negative integer, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: '--cycle', min: 0 }) as number;
 }
 
 export async function runReport(
@@ -79,6 +76,9 @@ export async function runReport(
   });
   const chain = requireChainConfig(config);
   const cycleId = parseCycleId(flags.cycle);
+  // Parsed before any manifest or network work so a malformed flag fails fast.
+  const concurrency =
+    parseStrictIntFlag(flags.concurrency, { flag: '--concurrency', min: 1, max: 20 }) ?? 5;
 
   const loaded = await loadManifest({
     cycleId,
@@ -94,10 +94,6 @@ export async function runReport(
       ...chain,
       verifyNetwork: !config.skipNetworkCheck,
     });
-  const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
-  if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
-    throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
-  }
 
   // Token decimals are a property of the token contract, never the manifest.
   // Token symbol is best-effort: non-standard tokens fall back to "tokens".

@@ -5,6 +5,7 @@ import {
   estimateAllocations,
   estimatePostCycleRootCost,
   extractClosingIssueRefs,
+  formatStroops,
   normalizeGithubHandle,
   parseRepoSlug,
   type MergedPullRequest,
@@ -23,6 +24,31 @@ function pullRequest(overrides: Partial<MergedPullRequest> = {}): MergedPullRequ
     ...overrides,
   };
 }
+
+describe('formatStroops', () => {
+  it('formats zero as "0"', () => {
+    expect(formatStroops(0n)).toBe('0');
+  });
+
+  it('formats positive values, trimming trailing fractional zeros', () => {
+    expect(formatStroops(1n)).toBe('0.0000001');
+    expect(formatStroops(10_000_000n)).toBe('1');
+    expect(formatStroops(15_000_000n)).toBe('1.5');
+    expect(formatStroops(12_345_678n)).toBe('1.2345678');
+    expect(formatStroops(100_000_001n)).toBe('10.0000001');
+  });
+
+  it('formats negative values by signing the absolute value, never mixing signs', () => {
+    // Regression: bigint % keeps the dividend's sign, so the old code produced
+    // strings like "0.00000-1" for -1n and "-0.1"-style mixes below 1 XLM.
+    expect(formatStroops(-1n)).toBe('-0.0000001');
+    expect(formatStroops(-1_000_000n)).toBe('-0.1');
+    expect(formatStroops(-10_000_000n)).toBe('-1');
+    expect(formatStroops(-15_000_000n)).toBe('-1.5');
+    expect(formatStroops(-12_345_678n)).toBe('-1.2345678');
+    expect(formatStroops(-100_000_001n)).toBe('-10.0000001');
+  });
+});
 
 describe('extractClosingIssueRefs', () => {
   it('matches every closing keyword case-insensitively', () => {

@@ -25,6 +25,7 @@ import {
 import { cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
 import {
   DEFAULT_LEDGER_PATH,
@@ -144,7 +145,8 @@ function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required; there is no way to guess which cycle to claim');
   }
-  return parseCycleIdArg(value);
+  const parsed = parseStrictIntFlag(value, { flag: '--cycle', min: 0 });
+  return parseCycleIdArg(String(parsed), '--cycle');
 }
 
 function parseWalletKind(value: string | undefined): WalletKind | undefined {

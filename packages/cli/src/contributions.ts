@@ -535,11 +535,22 @@ export function estimatePostCycleRootCost(
   };
 }
 
-/** Formats stroops (1 XLM = 10^7 stroops) as an XLM decimal string. */
+/**
+ * Formats stroops (1 XLM = 10^7 stroops) as an XLM decimal string.
+ *
+ * The sign is handled explicitly: bigint division truncates toward zero and
+ * `%` keeps the dividend's sign, so formatting a negative value directly
+ * would mix a signed whole part with a signed fraction (e.g. `-1` stroop
+ * becoming `0.00000-1`). Format the absolute value and prefix `-` instead,
+ * mirroring the SDK's `formatTokenAmount`. Zero formats as `"0"`.
+ */
 export function formatStroops(stroops: bigint): string {
-  const whole = stroops / 10_000_000n;
-  const fraction = (stroops % 10_000_000n).toString().padStart(7, '0').replace(/0+$/, '');
-  return fraction === '' ? whole.toString() : `${whole.toString()}.${fraction}`;
+  const negative = stroops < 0n;
+  const absolute = negative ? -stroops : stroops;
+  const whole = absolute / 10_000_000n;
+  const fraction = (absolute % 10_000_000n).toString().padStart(7, '0').replace(/0+$/, '');
+  const text = fraction === '' ? whole.toString() : `${whole.toString()}.${fraction}`;
+  return negative ? `-${text}` : text;
 }
 
 /** Minimal shape of `fetch` this module needs, so tests can inject a stub. */
