@@ -1,13 +1,15 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_MAX_MANIFEST_BYTES,
   DEFAULT_MANIFEST_FETCH_TIMEOUT_MS,
   ManifestFetchTimeoutError,
   ManifestNotFoundError,
+  ManifestTooLargeError,
   candidateLocalPaths,
   discoverManifestCycleIds,
   loadManifest,
@@ -148,6 +150,66 @@ describe('loadManifest source preference', () => {
     const cwd = manifestDirectory([3]);
     const loaded = await withCwd(cwd, () => loadManifest({ cycleId: 3 }));
     expect(loaded.manifest.cycleId).toBe(3);
+  });
+});
+
+describe('loadManifest --repo path handling', () => {
+  it.each([
+    'owner name/repo',
+    'owner/na me',
+    'owner/repo/extra',
+    'owner/repo?tab=readme',
+    'owner/repo#readme',
+    'owner/repo%20name',
+    'owner/repo:tag',
+    'https://gitlab.com/owner/repo',
+    'owner',
+    '/owner/repo',
+  ])('rejects invalid remote repository slug %s before fetching', async (repo) => {
+    const remote = remoteFetch('{}');
+
+    const { message } = await rejection(
+      loadManifest({ cycleId: 3, repo, fetchImpl: remote.fetchImpl }),
+    );
+
+    expect(message).toMatch(/--repo must look like "owner\/name"/);
+    expect(message).toContain(repo);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it('normalizes a GitHub URL before fetching', async () => {
+    const remote = remoteFetch(fixtureManifestText(3));
+
+    const loaded = await loadManifest({
+      cycleId: 3,
+      repo: 'https://github.com/owner/name.git',
+      fetchImpl: remote.fetchImpl,
+    });
+
+    expect(loaded.manifest.cycleId).toBe(3);
+    expect(remote.calls).toEqual([URL_FOR_CYCLE_3]);
+  });
+
+  it('accepts an existing local directory whose path contains spaces', async () => {
+    const checkout = join(tmpdir(), `splitstream checkout ${process.pid}`);
+    const source = writeManifestFile({ cycleId: 3 });
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(join(checkout, 'manifests'), { recursive: true });
+    writeFileSync(
+      join(checkout, 'manifests', 'cycle-3.json'),
+      readFileSync(source, 'utf8'),
+      'utf8',
+    );
+    const remote = remoteFetch('{}');
+    try {
+      const loaded = await loadManifest({ cycleId: 3, repo: checkout, fetchImpl: remote.fetchImpl });
+
+      expect(loaded.manifest.cycleId).toBe(3);
+      expect(remote.calls).toEqual([]);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+      rmSync(dirname(source), { recursive: true, force: true });
+    }
   });
 });
 
@@ -385,6 +447,126 @@ describe('loadManifest remote timeout', () => {
   });
 });
 
+describe('loadManifest remote size limits', () => {
+  it('rejects an oversized content-length before reading the body', async () => {
+    const text = vi.fn(async () => fixtureManifestText(3));
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name) =>
+          name.toLowerCase() === 'content-length'
+            ? String(DEFAULT_MAX_MANIFEST_BYTES + 1)
+            : null,
+      },
+      text,
+    });
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestTooLargeError);
+    expect(message).toContain(URL_FOR_CYCLE_3);
+    expect(message).toContain(String(DEFAULT_MAX_MANIFEST_BYTES + 1));
+    expect(text).not.toHaveBeenCalled();
+  });
+
+  it('rejects an oversized text body when content-length is absent', async () => {
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => 'x'.repeat(65),
+    });
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 64 }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestTooLargeError);
+    expect(message).toContain('65 bytes');
+    expect(message).toContain('64 bytes');
+  });
+
+  it('stops and cancels a streamed body once it exceeds the limit', async () => {
+    const chunk = new TextEncoder().encode('x'.repeat(40));
+    let cancelled = false;
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => {
+        throw new Error('text() must not be used when a body stream exists');
+      },
+      body: {
+        getReader: () => {
+          let reads = 0;
+          return {
+            read: async () => {
+              reads += 1;
+              return reads <= 2 ? { done: false, value: chunk } : { done: true };
+            },
+            cancel: async () => {
+              cancelled = true;
+            },
+          };
+        },
+      },
+    });
+
+    const { error } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 50 }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestTooLargeError);
+    expect(cancelled).toBe(true);
+  });
+
+  it('reads a small streamed body across chunks and returns it verbatim', async () => {
+    const body = fixtureManifestText(3);
+    const bytes = new TextEncoder().encode(body);
+    const fetchImpl: FetchTextLike = async () => {
+      let offset = 0;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new Error('text() must not be used when a body stream exists');
+        },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (offset >= bytes.length) return { done: true };
+              const value = bytes.slice(offset, offset + 7);
+              offset += value.length;
+              return { done: false, value };
+            },
+          }),
+        },
+      };
+    };
+
+    const loaded = await loadManifest({ cycleId: 3, repo: REPO, fetchImpl });
+
+    expect(loaded.json).toBe(body);
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
+  it('rejects an invalid maxManifestBytes before fetching', async () => {
+    const fetchImpl = vi.fn<FetchTextLike>(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => fixtureManifestText(3),
+    }));
+
+    const { message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 0 }),
+    );
+
+    expect(message).toMatch(/invalid maxManifestBytes/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe('loadManifest when nothing is found', () => {
   it('lists every candidate path it looked at', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'splitstream-none-'));
@@ -393,7 +575,7 @@ describe('loadManifest when nothing is found', () => {
 
       expect(error).toBeInstanceOf(ManifestNotFoundError);
       expect(message).toMatch(/no manifest for cycle 12 found/);
-      expect(message).toMatch(/manifests\/cycle-12\.json/);
+      expect(message).toMatch(/manifests[\\/]cycle-12\.json/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

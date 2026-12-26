@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CLAIM_CHALLENGE_WINDOW_SECS,
+  CLAIM_CLOCK_SKEW_TOLERANCE_SECS,
   ManifestParseError,
   findManifestEntry,
   isClaimWindowOpen,
@@ -250,6 +251,24 @@ describe('parseCycleInfo', () => {
     });
     expect(isClaimWindowOpen(parsed!, 1_700_000_001n)).toBe(false);
     expect(isClaimWindowOpen(parsed!, 1_700_086_400n)).toBe(true);
+  });
+
+  it('applies a skew tolerance conservatively before claiming the window is open', () => {
+    const info = {
+      cycleId: 1,
+      root: VALID_ROOT_HEX,
+      totalAmount: 1n,
+      postedAt: 1_700_000_000n,
+      claimsStarted: false,
+      replaced: false,
+      claimsOpenAt: 1_700_086_400n,
+    };
+    expect(CLAIM_CLOCK_SKEW_TOLERANCE_SECS).toBeGreaterThan(0n);
+    expect(isClaimWindowOpen(info, 1_700_086_400n, 30n)).toBe(false);
+    expect(isClaimWindowOpen(info, 1_700_086_429n, 30n)).toBe(false);
+    expect(isClaimWindowOpen(info, 1_700_086_430n, 30n)).toBe(true);
+    expect(isClaimWindowOpen({ ...info, claimsStarted: true }, 1_700_000_000n, 30n)).toBe(true);
+    expect(() => isClaimWindowOpen(info, 1_700_086_430n, -1n)).toThrow(/non-negative/);
   });
 
   it('rejects missing required fields and names the missing field', () => {

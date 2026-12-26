@@ -144,17 +144,37 @@ export interface CycleInfo {
 }
 
 /**
+ * Default margin, in seconds, for callers that fall back to the local clock.
+ *
+ * The window is treated as open only after this margin has elapsed past
+ * `claimsOpenAt`, so a fast local clock cannot submit before the contract's
+ * challenge window closes. Prefer the latest ledger close time from Soroban
+ * RPC (`SplitStreamClient.getLedgerCloseTimeSeconds`) when it is available.
+ */
+export const CLAIM_CLOCK_SKEW_TOLERANCE_SECS = 30n;
+
+/**
  * True once the challenge window has elapsed (or a claim has already started).
  *
- * @param nowSeconds - current Unix time; defaults to the local clock, which is
- * the caller's best approximation of ledger time. The contract remains the
- * authority and returns `ClaimsNotYetOpen` before the window closes.
+ * @param nowSeconds - current Unix time; defaults to the local clock. Prefer
+ *   the latest ledger close time from Soroban RPC when available.
+ * @param skewToleranceSeconds - extra margin that must elapse past
+ *   `claimsOpenAt` before the window counts as open. Defaults to `0n`; local
+ *   clock fallbacks should pass {@link CLAIM_CLOCK_SKEW_TOLERANCE_SECS}. The
+ *   contract remains the authority and returns `ClaimsNotYetOpen` before the
+ *   window closes.
  */
 export function isClaimWindowOpen(
   info: CycleInfo,
   nowSeconds: bigint = BigInt(Math.floor(Date.now() / 1000)),
+  skewToleranceSeconds: bigint = 0n,
 ): boolean {
-  return info.claimsStarted || nowSeconds >= info.claimsOpenAt;
+  if (skewToleranceSeconds < 0n) {
+    throw new SplitStreamError(
+      `skewToleranceSeconds must be non-negative, received ${skewToleranceSeconds.toString()}`,
+    );
+  }
+  return info.claimsStarted || nowSeconds - skewToleranceSeconds >= info.claimsOpenAt;
 }
 
 /**
