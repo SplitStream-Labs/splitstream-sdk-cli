@@ -589,7 +589,7 @@ describe('loadManifest when nothing is found', () => {
       );
 
       expect(error).not.toBeInstanceOf(ManifestNotFoundError);
-      expect(message).toContain(directory);
+      expect(message).toContain(directory.replace(/\\/g, '/'));
       expect(message).toMatch(/could not read.*EISDIR/i);
     } finally {
       rmSync(directory, { recursive: true, force: true });

@@ -128,11 +128,11 @@ function readAndParse(path: string, expectedCycleId?: CycleId): LoadedManifest {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      throw new ManifestNotFoundError(`no manifest found at ${path}: ${reason}`);
+      throw new ManifestNotFoundError(`no manifest found at ${displayPath(path)}: ${reason}`);
     }
-    throw new Error(`could not read the manifest at ${path}: ${reason}`);
+    throw new Error(`could not read the manifest at ${displayPath(path)}: ${reason}`);
   }
-  return { manifest: parseOrExplain(json, path, expectedCycleId), source: resolve(path), json };
+  return { manifest: parseOrExplain(json, displayPath(path), expectedCycleId), source: resolve(path), json };
 }
 
 function parseOrExplain(json: string, source: string, expectedCycleId?: CycleId): Manifest {
@@ -169,8 +169,12 @@ function isDirectory(path: string): boolean {
   }
 }
 
-function looksLikeLocalRepo(repo: string): boolean {
-  return isDirectory(repo) || existsSync(repo);
+function displayPath(path: string): string {
+  return path.replace(/\\/g, '/');
+}
+
+function validRemoteRepoSlug(repo: string): boolean {
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo);
 }
 
 function localRepoManifest(repo: string, cycleId: CycleId): LoadedManifest | null {
@@ -263,11 +267,18 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     );
   }
 
-  if (options.repo && looksLikeLocalRepo(options.repo)) {
+  if (options.repo && isDirectory(options.repo)) {
     const found = localRepoManifest(options.repo, cycleId);
     if (found) return found;
     throw new ManifestNotFoundError(
-      `no cycle-${cycleId}.json found under ${join(options.repo, MANIFEST_DIRECTORY)}`,
+      `no cycle-${cycleId}.json found under ${displayPath(join(options.repo, MANIFEST_DIRECTORY))}`,
+    );
+  }
+
+  if (options.repo && existsSync(options.repo)) {
+    throw new Error(
+      `--repo must be a directory or an "owner/name" slug, received the file "${displayPath(resolve(options.repo))}". ` +
+        'Pass a manifest file with --manifest <path> instead.',
     );
   }
 
@@ -374,7 +385,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   }
 
   throw new ManifestNotFoundError(
-    `no manifest for cycle ${cycleId} found. Looked in ${candidateLocalPaths(cycleId).join(', ')}. ` +
+    `no manifest for cycle ${cycleId} found. Looked in ${candidateLocalPaths(cycleId).map(displayPath).join(', ')}. ` +
       'Pass --manifest <path>, or --repo owner/name to fetch it from the repository.',
   );
 }
