@@ -1,4 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Networks } from '@stellar/stellar-sdk';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { prompt } = vi.hoisted(() => ({
+  prompt: vi.fn(async (_questions: unknown[]) => ({ wallet: 'hardware' as const })),
+}));
+
+vi.mock('inquirer', () => ({
+  default: { prompt },
+}));
 
 import { promptConfirm, promptWalletKind } from '../src/prompt.js';
 
@@ -39,22 +48,24 @@ describe('prompt helpers', () => {
     await expect(promptConfirm('Withdraw?', true, '--no-withdraw')).rejects.toThrow(
       /--no-withdraw/,
     );
-import { Networks } from '@stellar/stellar-sdk';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const { prompt } = vi.hoisted(() => ({
-  prompt: vi.fn(async (_questions: unknown[]) => ({ wallet: 'hardware' as const })),
-}));
-
-vi.mock('inquirer', () => ({
-  default: { prompt },
-}));
-
-import { promptWalletKind } from '../src/prompt.js';
+  });
+});
 
 describe('promptWalletKind', () => {
   beforeEach(() => {
     prompt.mockClear();
+    Object.defineProperty(process.stdin, 'isTTY', {
+      configurable: true,
+      value: true,
+    });
+  });
+
+  afterEach(() => {
+    if (originalIsTTY) {
+      Object.defineProperty(process.stdin, 'isTTY', originalIsTTY);
+    } else {
+      Reflect.deleteProperty(process.stdin, 'isTTY');
+    }
   });
 
   it('defaults to hardware on mainnet', async () => {

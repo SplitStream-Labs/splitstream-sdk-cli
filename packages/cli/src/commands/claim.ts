@@ -189,8 +189,9 @@ export async function resolveClaimant(options: {
     return signer.getPublicKey();
   }
 
-  return (options.readLedgerPublicKey ?? readLedgerPublicKey)();
-  return readLedgerPublicKey(options.derivationPath ?? DEFAULT_LEDGER_PATH);
+  return (options.readLedgerPublicKey ?? readLedgerPublicKey)(
+    options.derivationPath ?? DEFAULT_LEDGER_PATH,
+  );
 }
 
 type Log = (text: string) => void;
@@ -304,7 +305,9 @@ async function executeClaim(
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
   const selectWallet = deps.promptWalletKind ?? promptWalletKind;
-  const walletKind = requestedWallet ?? (await selectWallet('local'));
+  const walletKind =
+    requestedWallet ??
+    (json || flags.dryRun === true ? 'local' : await selectWallet(chain.networkPassphrase));
   const derivationPath = parseClaimDerivationPath(flags.derivationPath);
 
   const loaded = await loadManifest({
@@ -317,14 +320,11 @@ async function executeClaim(
 
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
-    ...(config.devSecretKey ? { devSecretKey: config.devSecretKey } : {}),
-    walletKind,
-    networkPassphrase: chain.networkPassphrase,
-    ...(deps.readLedgerPublicKey ? { readLedgerPublicKey: deps.readLedgerPublicKey } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
-    ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    walletKind,
     dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
+    ...(deps.readLedgerPublicKey ? { readLedgerPublicKey: deps.readLedgerPublicKey } : {}),
     derivationPath,
   });
 
@@ -491,9 +491,6 @@ async function executeClaim(
     );
   }
 
-  const walletKind =
-    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
-  plan.walletKind = walletKind;
   log(note(`Signing method: ${walletKind}\n`));
   if (flags.dryRun === true) {
     log(note('\nDry run complete; no wallet or transaction was touched.\n'));
@@ -519,7 +516,7 @@ async function executeClaim(
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const claimTx = await client.buildClaimTx(plan.contributor, plan.cycleId, plan.amount, plan.proof);
@@ -540,17 +537,13 @@ async function executeClaim(
     return;
   }
 
-  const wantsWithdraw = await confirm(
-    'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
-    true,
-    '--no-withdraw',
-  );
   // --json is non-interactive: --yes already approved both steps.
   const wantsWithdraw =
     json ||
     (await confirm(
       'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
       true,
+      '--no-withdraw',
     ));
   if (!wantsWithdraw) {
     log(
@@ -567,7 +560,7 @@ async function executeClaim(
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const withdrawTx = await client.buildWithdrawTx(plan.contributor);

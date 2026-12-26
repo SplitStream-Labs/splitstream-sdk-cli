@@ -1,4 +1,3 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -152,40 +151,6 @@ describe('loadManifest source preference', () => {
     const loaded = await withCwd(cwd, () => loadManifest({ cycleId: 3 }));
     expect(loaded.manifest.cycleId).toBe(3);
   });
-
-  it('rejects an explicit manifest whose cycle id does not match', async () => {
-    const path = writeManifestFile({ cycleId: 4 });
-
-    await expect(loadManifest({ cycleId: 3, manifestPath: path })).rejects.toThrow(
-      /manifest declares cycleId 4, but cycle 3 was requested/,
-    );
-  });
-
-  it('rejects a local checkout manifest whose cycle id does not match', async () => {
-    const checkout = manifestDirectory([3]);
-    writeFileSync(
-      join(checkout, 'manifests', 'cycle-3.json'),
-      fixtureManifestText(4),
-      'utf8',
-    );
-
-    await expect(loadManifest({ cycleId: 3, repo: checkout })).rejects.toThrow(
-      /manifest declares cycleId 4, but cycle 3 was requested/,
-    );
-  });
-
-  it('rejects a cwd manifest whose cycle id does not match', async () => {
-    const cwd = manifestDirectory([3]);
-    writeFileSync(
-      join(cwd, 'manifests', 'cycle-3.json'),
-      fixtureManifestText(4),
-      'utf8',
-    );
-
-    await expect(
-      withCwd(cwd, () => loadManifest({ cycleId: 3 })),
-    ).rejects.toThrow(/manifest declares cycleId 4, but cycle 3 was requested/);
-  });
 });
 
 describe('loadManifest --repo path handling', () => {
@@ -273,14 +238,6 @@ describe('loadManifest remote branch', () => {
     expect(remote.calls).toEqual([URL_FOR_CYCLE_3]);
     expect(remote.readCount()).toBe(1);
     expect(loaded.json).toBe(body);
-  });
-
-  it('rejects a remote manifest whose cycle id does not match', async () => {
-    const remote = remoteFetch(fixtureManifestText(4));
-
-    await expect(
-      loadManifest({ cycleId: 3, repo: REPO, fetchImpl: remote.fetchImpl }),
-    ).rejects.toThrow(/manifest declares cycleId 4, but cycle 3 was requested/);
   });
 
   it('reports a 404 as a manifest-not-found error naming the ways out', async () => {

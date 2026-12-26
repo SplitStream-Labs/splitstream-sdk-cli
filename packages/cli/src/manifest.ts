@@ -121,7 +121,6 @@ export function candidateLocalPaths(cycleId: CycleId, cwd: string = process.cwd(
   ];
 }
 
-function readAndParse(path: string, cycleId: number): LoadedManifest {
 function readAndParse(path: string, expectedCycleId?: CycleId): LoadedManifest {
   let json: string;
   try {
@@ -133,10 +132,6 @@ function readAndParse(path: string, expectedCycleId?: CycleId): LoadedManifest {
     }
     throw new Error(`could not read the manifest at ${path}: ${reason}`);
   }
-  return { manifest: parseOrExplain(json, path, cycleId), source: resolve(path), json };
-}
-
-function parseOrExplain(json: string, source: string, cycleId: number): Manifest {
   return { manifest: parseOrExplain(json, path, expectedCycleId), source: resolve(path), json };
 }
 
@@ -151,13 +146,6 @@ function parseOrExplain(json: string, source: string, expectedCycleId?: CycleId)
   }
   let manifest: Manifest;
   try {
-    const manifest = parseManifest(raw);
-    if (manifest.cycleId !== cycleId) {
-      throw new ManifestParseError(
-        `${source}: manifest declares cycleId ${manifest.cycleId}, but cycle ${cycleId} was requested`,
-      );
-    }
-    return manifest;
     manifest = parseManifest(raw);
   } catch (error) {
     if (error instanceof ManifestParseError) {
@@ -378,12 +366,6 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     } finally {
       clearTimeout(timer);
     }
-    // The body can only be read once: keep the text and hand the same string to
-    // both the parser and the caller (a second `response.text()` rejects with
-    // "Body is unusable").
-    const json = await response.text();
-    return { manifest: parseOrExplain(json, url, cycleId), source: url, json };
-    return { manifest: parseOrExplain(json, url), source: url, json };
     return { manifest: parseOrExplain(json, url, cycleId), source: url, json };
   }
 
