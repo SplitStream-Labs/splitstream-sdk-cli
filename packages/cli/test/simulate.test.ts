@@ -654,3 +654,13 @@ describe('runSimulate address-map errors', () => {
     }
   });
 });
+
+describe('requestedRepos', () => {
+  it('normalizes and deduplicates repeated --repo flags in first-seen order', () => {
+    expect(
+      requestedRepos({
+        repo: ['Org/A', 'org/b', 'org/a', 'https://github.com/Org/B.git'],
+      }),
+    ).toEqual(['org/a', 'org/b']);
+  });
+});

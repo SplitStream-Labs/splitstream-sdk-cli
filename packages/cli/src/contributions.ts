@@ -680,11 +680,7 @@ function toMergedPullRequest(repo: string, raw: unknown): MergedPullRequest | nu
 export async function fetchMergedPullRequests(
   options: FetchMergedPullRequestsOptions,
 ): Promise<MergedPullRequest[]> {
-  for (const repo of options.repos) {
-    if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
-      throw new Error(`--repo must look like "owner/name", received "${repo}"`);
-    }
-  }
+  const repos = normalizeRepoSlugs(options.repos);
 
   const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   if (typeof fetchImpl !== 'function') {
@@ -694,7 +690,7 @@ export async function fetchMergedPullRequests(
   const maxPrs = options.maxPrs ?? Number.POSITIVE_INFINITY;
   const merged: MergedPullRequest[] = [];
 
-  for (const repo of options.repos) {
+  for (const repo of repos) {
     for (let page = 1; page <= MAX_PAGES_PER_REPO; page += 1) {
       if (merged.length >= maxPrs) return merged.slice(0, maxPrs);
       const url = `${GITHUB_API}/repos/${repo}/pulls?state=closed&per_page=${PER_PAGE}&page=${page}&sort=updated&direction=desc`;
@@ -763,6 +759,26 @@ export function parseRepoSlug(remoteUrl: string): string | null {
 
   const bareMatch = /^([^/\s:@]+)\/([^/\s:@]+)$/.exec(trimmed);
   return normalizeRepoSlug(bareMatch?.[1], bareMatch?.[2]);
+}
+
+/**
+ * Validates, normalizes (to lowercase `owner/name`), and deduplicates repo
+ * slugs, preserving first-seen order.
+ */
+export function normalizeRepoSlugs(repos: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const entry of repos) {
+    const slug = parseRepoSlug(entry);
+    if (!slug) {
+      throw new Error(`--repo must look like "owner/name", received "${entry}"`);
+    }
+    const key = slug.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(key);
+  }
+  return normalized;
 }
 
 /** Best-effort `origin` remote of the current repository, or null. */

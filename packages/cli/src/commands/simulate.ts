@@ -225,14 +225,10 @@ function parseDecimals(value: string | undefined): number | undefined {
   return parsed;
 }
 
-function requestedRepos(flags: SimulateFlags): string[] {
+export function requestedRepos(flags: SimulateFlags): string[] {
   const raw = flags.repo ?? [];
   if (raw.length > 0) {
-    return raw.map((entry) => {
-      const slug = parseRepoSlug(entry);
-      if (!slug) throw new Error(`--repo must look like "owner/name", received "${entry}"`);
-      return slug;
-    });
+    return normalizeRepoSlugs(raw);
   }
   const inferred = inferRepoSlug();
   if (!inferred) {
@@ -240,7 +236,7 @@ function requestedRepos(flags: SimulateFlags): string[] {
       'could not determine the repository. Pass --repo owner/name (no network calls are made by simulate).',
     );
   }
-  return [inferred];
+  return [inferred.toLowerCase()];
 }
 
 /**
