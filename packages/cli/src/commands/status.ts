@@ -20,9 +20,19 @@ import {
 import { mapWithConcurrency } from '../concurrency.js';
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
-import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
+import {
+  ManifestNotFoundError,
+  discoverManifestCycleIds,
+  loadManifest,
+  type FetchTextLike,
+  type ManifestNotFoundSource,
+} from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 import { parseStrictIntFlag } from '../parse.js';
+
+export interface StatusDependencies {
+  manifestFetchImpl?: FetchTextLike;
+}
 
 /**
  * `splitstream status` - reads the chain and renders an operator view.
@@ -212,8 +222,12 @@ export async function collectStatus(
   flags: StatusFlags,
   meta: { network: string; rpcUrl: string; vaultContractId: string; tokenContractId: string },
   cwd: string = process.cwd(),
-  githubToken?: string,
+  githubTokenOrDeps?: string | StatusDependencies,
 ): Promise<StatusResult> {
+  const githubToken =
+    typeof githubTokenOrDeps === 'string' ? githubTokenOrDeps : undefined;
+  const deps =
+    typeof githubTokenOrDeps === 'object' ? githubTokenOrDeps : {};
   if (flags.contributor !== undefined && !isValidStellarAddress(flags.contributor)) {
     throw new Error(`Invalid Stellar address for --contributor: "${flags.contributor}"`);
   }
@@ -294,6 +308,7 @@ export async function collectStatus(
       ...(flags.repo ? { repo: flags.repo } : {}),
       ...(flags.ref ? { gitRef: flags.ref } : {}),
       ...(githubToken ? { githubToken } : {}),
+      ...(deps.manifestFetchImpl ? { fetchImpl: deps.manifestFetchImpl } : {}),
     });
     manifest = {
       source: loaded.source,
@@ -384,6 +399,12 @@ export function printStatus(result: StatusResult): void {
         ['credited to contributors', `${formatTokenAmountWithSeparators(result.totalCredited, decimals)}${unitSuffix}`],
         ['vesting liability', `${formatTokenAmountWithSeparators(result.vestingReserved, decimals)}${unitSuffix}`],
         ['available funds (sweepable)', `${formatTokenAmountWithSeparators(result.availableFunds, decimals)}${unitSuffix}`],
+        [
+          'reserve invariant',
+          reserveInvariant.ok
+            ? 'ok (balance = credited + vesting + available)'
+            : 'INCONSISTENT - see warning below',
+        ],
         ['token decimals', String(decimals)],
       ],
     )}\n`,
@@ -498,11 +519,22 @@ export function printStatus(result: StatusResult): void {
       ),
     );
   } else if (result.manifestError !== null) {
-    process.stdout.write(
-      warn(
-        `the manifest could not be read or parsed, so only chain state is shown: ${result.manifestError}`,
-      ) + '\n',
-    );
+    let message: string;
+    switch (result.manifestNotFoundSource) {
+      case 'remote-repo':
+        message = `the manifest could not be fetched from the remote repository (--repo): ${result.manifestError}`;
+        break;
+      case 'explicit-manifest':
+        message = `the requested --manifest path could not be read: ${result.manifestError}`;
+        break;
+      case 'local-repo':
+        message = `no manifest was found in the requested --repo directory: ${result.manifestError}`;
+        break;
+      default:
+        message = `the manifest could not be read or parsed, so only chain state is shown: ${result.manifestError}`;
+        break;
+    }
+    process.stdout.write(warn(message) + '\n');
   } else {
     process.stdout.write(
       warn(

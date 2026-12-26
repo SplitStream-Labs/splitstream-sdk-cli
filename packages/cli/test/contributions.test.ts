@@ -5,6 +5,7 @@ import {
   estimateAllocations,
   estimatePostCycleRootCost,
   extractClosingIssueRefs,
+  formatStroops,
   normalizeGithubHandle,
   parseRepoSlug,
   type MergedPullRequest,

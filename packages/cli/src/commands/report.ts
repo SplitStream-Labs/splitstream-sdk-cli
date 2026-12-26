@@ -5,6 +5,7 @@ import { mapWithConcurrency } from '../concurrency.js';
 import { explorerContractUrl, loadConfig, networkLabel, requireChainConfig } from '../config.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 import {
   DEFAULT_REPORT_PATH,
   describeRootStatus,
@@ -93,10 +94,6 @@ export async function runReport(
       ...chain,
       verifyNetwork: !config.skipNetworkCheck,
     });
-  const concurrency = flags.concurrency === undefined ? 5 : Number.parseInt(flags.concurrency, 10);
-  if (!Number.isInteger(concurrency) || concurrency <= 0 || concurrency > 20) {
-    throw new Error(`--concurrency must be an integer between 1 and 20, received "${flags.concurrency}"`);
-  }
 
   // Token decimals are a property of the token contract, never the manifest.
   // Token symbol is best-effort: non-standard tokens fall back to "tokens".

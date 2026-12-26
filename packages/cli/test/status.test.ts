@@ -3,12 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SplitStreamClient, type CycleId, type CycleInfo } from '@splitstream/sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   checkReserveInvariant,
   collectStatus,
   cycleStatusText,
+  printStatus,
   resolveCycleIds,
   serializeStatus,
   type StatusFlags,

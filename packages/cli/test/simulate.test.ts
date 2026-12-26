@@ -9,6 +9,7 @@ import {
   readAddressMap,
   runSimulate,
   serializeSimulation,
+  type SimulateFlags,
 } from '../src/commands/simulate.js';
 import type { MergedPullRequest } from '../src/contributions.js';
 import { ADDRESS_A, ADDRESS_B, writeManifestFile } from './fixtures.js';
