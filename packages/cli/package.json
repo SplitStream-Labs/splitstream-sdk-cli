@@ -27,14 +27,15 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "prepack": "npm run build -w @splitstream/sdk && npm run clean && npm run typecheck && npm test && npm run build",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@splitstream/sdk": "*",
     "@stellar/stellar-sdk": "^17.0.1",
-    "chalk": "^6.0.0",
+    "chalk": "^6.0.1",
     "cli-table3": "^0.6.5",
-    "commander": "^15.0.0",
+    "commander": "^15.1.0",
     "dotenv": "^18.0.10",
     "inquirer": "^14.2.2"
   }

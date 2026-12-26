@@ -50,6 +50,9 @@ npm run typecheck      # type-checks both workspaces without emitting
 npm test               # runs both workspaces' vitest suites
 npm run test:coverage  # runs tests with v8 coverage and enforces thresholds
 npm run pack:check     # verifies npm pack --dry-run tarball contents after build
+npm run check:packages # rebuilds, packs, and smoke-tests both tarballs
+npm run version:check  # checks SDK, CLI and latest CHANGELOG heading agree
+npm run audit:check    # fails on unallowlisted high/critical dependency advisories
 # Live Testnet smoke test (off by default; free reads only, nothing is signed)
 SPLITSTREAM_TESTNET_E2E=1 npm test -w @splitstream/sdk
 ```
@@ -59,6 +62,19 @@ Run the CLI straight from the build output:
 ```bash
 node packages/cli/dist/index.js --help
 ```
+
+CI runs typecheck, tests, build and packaging checks on Node 20 and 24, with
+separate npm download cache keys for each major. `.nvmrc` stays on 24 for local
+development. Use a current patch release of the selected Node major.
+
+Both workspaces have a `prepack` lifecycle: `npm pack` and `npm publish` clean,
+typecheck, test and rebuild the package before creating its tarball. The CLI
+also builds the workspace SDK first. Run these commands from this monorepo
+with development dependencies installed; do not pass `--ignore-scripts` when
+releasing. `npm run check:packages` starts with missing/stale build output,
+packs both workspaces, verifies their runtime and type entrypoints, and installs
+the tarballs in a temporary consumer to import the SDK and run CLI help. It
+needs npm registry access and `tar`; it does not publish anything.
 
 ## Testing
 
@@ -82,9 +98,26 @@ README's "Cycles and manifests" section for the exact shape. Do not add fields
 
 Releases are automated via `.github/workflows/release.yml` when a version tag (`v*`) is pushed (or via manual `workflow_dispatch`):
 
-1. Bump the package version(s) and update the changelog.
-2. Commit and push a matching `v<version>` tag.
-3. The workflow runs `npm ci`, `npm run typecheck`, `npm test`, and `npm run build`, verifies the tag matches `packages/sdk/package.json`, and publishes `@splitstream/sdk` with `--provenance` using `NPM_TOKEN`.
+1. Bump both package versions (`packages/sdk/package.json` and `packages/cli/package.json`) and add the matching heading to `CHANGELOG.md`.
+2. Run `npm run version:check` to confirm the SDK version, CLI version and latest released changelog heading are identical. The same check runs in CI and in the release workflow.
+3. Commit and push a matching `v<version>` tag.
+4. The workflow runs `npm ci`, `npm run typecheck`, `npm test`, `npm run version:check`, and `npm run build`, verifies the tag matches `packages/sdk/package.json`, and publishes `@splitstream/sdk` with `--provenance` using `NPM_TOKEN`.
+
+## Dependency audit policy
+
+`npm run audit:check` runs `npm audit --json` against `package-lock.json` and
+is enforced in CI on every pull request and on a weekly schedule.
+
+- **High and critical advisories fail CI.** Fix them with `npm audit fix`, or
+  bump the affected direct dependency when no in-range fix exists.
+- **Moderate and low advisories are reported but do not fail CI.** They are
+  shown in the job log so they stay visible without blocking routine work.
+- **Temporary exceptions go in `scripts/audit-allowlist.json`.** Each entry must
+  contain `package`, `advisory` (a GHSA id, or `"*"` for every advisory in that
+  package), `reason`, and `expires` (`YYYY-MM-DD`). Expired entries do not
+  suppress anything and are reported in the job log, so remove or renew them.
+- Never remove or downgrade the gate to make a PR pass. Fix the dependency, or
+  add a scoped, expiring allowlist entry in the same PR with a clear reason.
 
 ## Package Manager & Node.js
 
