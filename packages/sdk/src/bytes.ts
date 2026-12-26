@@ -5,6 +5,8 @@
  * SDK can be bundled for a browser dashboard.
  */
 
+import { SplitStreamError } from './errors.js';
+
 /** Number of bytes in a Stellar Ed25519 public key. */
 export const ED25519_PUBLIC_KEY_BYTES = 32;
 
@@ -32,10 +34,14 @@ export function bytesToHex(bytes: Uint8Array): string {
 export function hexToBytes(value: string, context = 'hex value'): Uint8Array {
   const normalized = value.startsWith('0x') || value.startsWith('0X') ? value.slice(2) : value;
   if (normalized.length % 2 !== 0) {
-    throw new Error(`${context} must have an even number of hex characters`);
+    throw new SplitStreamError(`${context} must have an even number of hex characters`, {
+      details: `context=${context}`,
+    });
   }
   if (!/^[0-9a-fA-F]*$/.test(normalized)) {
-    throw new Error(`${context} contains non-hex characters`);
+    throw new SplitStreamError(`${context} contains non-hex characters`, {
+      details: `context=${context}`,
+    });
   }
   const out = new Uint8Array(normalized.length / 2);
   for (let i = 0; i < out.length; i += 1) {
@@ -88,7 +94,7 @@ const TWO_128 = 1n << 128n;
  */
 export function i128ToBytes(value: bigint): Uint8Array {
   if (value < I128_MIN || value >= I128_MAX) {
-    throw new Error(`amount ${value.toString()} does not fit in an i128`);
+    throw new SplitStreamError(`amount ${value.toString()} does not fit in an i128`);
   }
   const normalized = value < 0n ? value + TWO_128 : value;
   const out = new Uint8Array(16);
@@ -103,7 +109,7 @@ export function i128ToBytes(value: bigint): Uint8Array {
 /** Decodes a 16-byte big-endian two's-complement i128. */
 export function bytesToI128(bytes: Uint8Array): bigint {
   if (bytes.length !== 16) {
-    throw new Error(`expected 16 bytes for an i128, received ${bytes.length}`);
+    throw new SplitStreamError(`expected 16 bytes for an i128, received ${bytes.length}`);
   }
   let out = 0n;
   for (const byte of bytes) {

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ADDRESS_A,
+  ADDRESS_B,
   ADDRESS_STRANGER,
   SECRET_A,
   TOKEN_ID,
@@ -38,11 +39,14 @@ interface FakeClientOptions {
   onChainRoot?: string | null;
   /** Unix time the fake cycle was posted; defaults to well outside the window. */
   postedAt?: bigint;
+  /** Total amount the fake vault reports for the cycle; defaults to the fixture sum. */
+  totalAmount?: bigint;
 }
 
 function fakeClient(options: FakeClientOptions = {}) {
   const built: string[] = [];
   const submitted: string[] = [];
+  const checked: string[] = [];
   const contributor = options.contributor ?? ADDRESS_A;
 
   const onChainRoot = options.onChainRoot === undefined ? fixtureRoot() : options.onChainRoot;
@@ -56,13 +60,16 @@ function fakeClient(options: FakeClientOptions = {}) {
         : {
             cycleId,
             root: onChainRoot,
-            totalAmount: 100_000_000n,
+            totalAmount: options.totalAmount ?? 100_000_000n,
             postedAt,
             claimsStarted: false,
             replaced: false,
             claimsOpenAt: postedAt + 86_400n,
           },
-    hasClaimed: async () => options.alreadyClaimed ?? false,
+    hasClaimed: async (_cycleId: number, address: string) => {
+      checked.push(address);
+      return options.alreadyClaimed ?? false;
+    },
     buildClaimTx: async () => {
       built.push('credit_claim');
       return dummyTransaction(contributor);
@@ -78,7 +85,7 @@ function fakeClient(options: FakeClientOptions = {}) {
   };
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { client: client as never, built, submitted };
+  return { client: client as never, built, submitted, checked };
 }
 
 function baseFlags(manifest: string, extra: Partial<ClaimFlags> = {}): ClaimFlags {
@@ -128,6 +135,20 @@ describe('resolveClaimant', () => {
       }),
     ).resolves.toBe(ADDRESS_A);
   });
+
+  it('uses the hardware address instead of a stale dev key', async () => {
+    const readLedger = vi.fn(async () => ADDRESS_STRANGER);
+
+    await expect(
+      resolveClaimant({
+        devSecretKey: SECRET_A,
+        walletKind: 'hardware',
+        networkPassphrase: Networks.TESTNET,
+        readLedgerPublicKey: readLedger,
+      }),
+    ).resolves.toBe(ADDRESS_STRANGER);
+    expect(readLedger).toHaveBeenCalledOnce();
+  });
 });
 
 describe('runClaim', () => {
@@ -146,8 +167,28 @@ describe('runClaim', () => {
     expect(printed).toContain('matches');
     expect(printed).toContain(fixtureRoot());
     expect(printed).toContain('credit_claim');
+    expect(printed).toContain('total check');
+    expect(printed).toContain('Signing method: local');
     expect(printed).toContain(HASH);
     expect(printed).toContain(`https://stellar.expert/explorer/testnet/tx/${HASH}`);
+    expect(printed).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
+    expect(printed).not.toContain('Run `splitstream claim --cycle');
+  });
+
+  it('keeps a bigint cycle id exact through the claim flow', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const large = 18_446_744_073_709_551_615n;
+    const manifest = writeManifestFile({ cycleId: large });
+    const { client, built } = fakeClient();
+    const output = captureStdout();
+
+    await runClaim(baseFlags(manifest, { cycle: large.toString(), withdraw: false }), {
+      client,
+      confirm: async () => true,
+    });
+
+    expect(built).toEqual(['credit_claim']);
+    expect(output()).toContain(`Claim cycle ${large}`);
   });
 
   it('runs withdraw as a second, separately signed transaction when asked', async () => {
@@ -235,6 +276,58 @@ describe('runClaim', () => {
 
     expect(built).toEqual(['credit_claim']);
     expect(output()).toContain('Skipping withdraw');
+    expect(output()).toContain(`splitstream withdraw --contributor ${ADDRESS_A}`);
+  });
+
+  it('prints the preflight plan and exits without touching a wallet or transaction in dry-run mode', async () => {
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted, checked } = fakeClient();
+    const output = captureStdout();
+
+    await runClaim(
+      baseFlags(manifest, {
+        contributor: ADDRESS_A,
+        wallet: 'hardware',
+        dryRun: true,
+      }),
+      {
+        client,
+        confirm: async () => {
+          throw new Error('dry run must not prompt');
+        },
+      },
+    );
+
+    expect(checked).toEqual([ADDRESS_A]);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+    const printed = output();
+    expect(printed).toContain('proof length');
+    expect(printed).toContain('1 nodes');
+    expect(printed).toContain(fixtureRoot());
+    expect(printed).toContain('claims open');
+    expect(printed).toContain('Dry run complete');
+  });
+
+  it('uses the local key to identify the claimant for a dry run without an explicit contributor', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted, checked } = fakeClient();
+
+    await runClaim(baseFlags(manifest, { dryRun: true }), { client });
+
+    expect(checked).toEqual([ADDRESS_A]);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('requires an explicit contributor or local key in dry-run mode instead of reading a Ledger', async () => {
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client } = fakeClient();
+
+    await expect(
+      runClaim(baseFlags(manifest, { dryRun: true, wallet: 'hardware' }), { client }),
+    ).rejects.toThrow(/--dry-run needs --contributor .* or SPLITSTREAM_DEV_SECRET_KEY/);
   });
 
   it('refuses to submit a proof whose recomputed root disagrees with the manifest', async () => {
@@ -286,6 +379,31 @@ describe('runClaim', () => {
     expect(built).toEqual([]);
   });
 
+  it('refuses to claim when the manifest total disagrees with the on-chain total', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted } = fakeClient({ totalAmount: 99_000_000n });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/disagree on the cycle total/);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('submits despite a total mismatch when --force is passed, but says so', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, submitted } = fakeClient({ totalAmount: 99_000_000n });
+    const output = captureStdout();
+
+    await runClaim(baseFlags(manifest, { force: true }), { client, confirm: async () => false });
+
+    expect(submitted).toHaveLength(1);
+    expect(output()).toContain('MISMATCH');
+    expect(output()).toContain('Total mismatch ignored because --force was passed');
+  });
+
   it('refuses to pay a fee during the 24h challenge window', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });
@@ -306,8 +424,35 @@ describe('runClaim', () => {
 
     await expect(
       runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(`splitstream withdraw --contributor ${ADDRESS_A}`);
+    expect(built).toEqual([]);
+  });
+
+  it('reports already-claimed before a root mismatch, so a re-claim after root replacement is accurate', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7, merkleRoot: 'ff'.repeat(32) });
+    const { client, built, submitted } = fakeClient({ alreadyClaimed: true });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
     ).rejects.toThrow(/already claimed cycle 7/);
     expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('reports already-claimed before the challenge-window refusal', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, built, submitted } = fakeClient({
+      alreadyClaimed: true,
+      postedAt: BigInt(Math.floor(Date.now() / 1000) + 3_600),
+    });
+
+    await expect(
+      runClaim(baseFlags(manifest), { client, confirm: async () => true }),
+    ).rejects.toThrow(/already claimed cycle 7/);
+    expect(built).toEqual([]);
+    expect(submitted).toHaveLength(0);
   });
 
   it('rejects a contributor that is not in the manifest', async () => {
@@ -378,6 +523,42 @@ describe('runClaim', () => {
 
     expect(submitted).toHaveLength(0);
     expect(output()).toContain('aborted before signing');
+  });
+
+  it('prompts for hardware before resolving the claimant with a stale dev key', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, submitted } = fakeClient({ contributor: ADDRESS_B });
+    const promptWallet = vi.fn(async () => 'hardware' as const);
+    const readLedger = vi.fn(async () => ADDRESS_B);
+    const signer = {
+      kind: 'hardware' as const,
+      label: 'Hardware',
+      getPublicKey: async () => ADDRESS_B,
+      sign: async () => 'signed',
+    };
+    const signerResolver = vi.fn(async () => signer);
+
+    await runClaim(
+      baseFlags(manifest, { wallet: undefined, withdraw: false }),
+      {
+        client,
+        confirm: async () => true,
+        promptWalletKind: promptWallet,
+        readLedgerPublicKey: readLedger,
+        resolveSigner: signerResolver as never,
+      },
+    );
+
+    expect(promptWallet).toHaveBeenCalledOnce();
+    expect(readLedger).toHaveBeenCalledOnce();
+    expect(signerResolver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'hardware',
+        expectedAddress: ADDRESS_B,
+      }),
+    );
+    expect(submitted).toHaveLength(1);
   });
 });
 

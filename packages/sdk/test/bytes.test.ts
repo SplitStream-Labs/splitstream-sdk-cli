@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { bytesToBase64, bytesToHex, bytesToI128, hexToBytes, i128ToBytes } from '../src/index.js';
+import {
+  SplitStreamError,
+  bytesToBase64,
+  bytesToHex,
+  bytesToI128,
+  hexToBytes,
+  i128ToBytes,
+} from '../src/index.js';
 
 const I128_MIN = -(1n << 127n);
 const I128_MAX = (1n << 127n) - 1n;
@@ -92,17 +99,46 @@ describe('i128ToBytes / bytesToI128', () => {
     }
   });
 
-  it('rejects values outside the i128 range', () => {
+  it('rejects values outside the i128 range with SplitStreamError', () => {
+    expect(() => i128ToBytes(I128_MAX + 1n)).toThrow(SplitStreamError);
     expect(() => i128ToBytes(I128_MAX + 1n)).toThrow(/does not fit in an i128/);
+    expect(() => i128ToBytes(I128_MIN - 1n)).toThrow(SplitStreamError);
     expect(() => i128ToBytes(I128_MIN - 1n)).toThrow(/does not fit in an i128/);
-    expect(() => i128ToBytes(1n << 200n)).toThrow(Error);
+    expect(() => i128ToBytes(1n << 200n)).toThrow(SplitStreamError);
+    expect(() => i128ToBytes(-(1n << 200n))).toThrow(SplitStreamError);
+    try {
+      i128ToBytes(I128_MAX + 1n);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(SplitStreamError);
+      expect((error as Error).name).toBe('SplitStreamError');
+    }
   });
 
-  it('rejects a byte array that is not exactly 16 bytes', () => {
-    expect(() => bytesToI128(new Uint8Array())).toThrow('expected 16 bytes for an i128, received 0');
-    expect(() => bytesToI128(new Uint8Array(15))).toThrow('expected 16 bytes for an i128, received 15');
-    expect(() => bytesToI128(new Uint8Array(17))).toThrow('expected 16 bytes for an i128, received 17');
-    expect(() => bytesToI128(new Uint8Array(32))).toThrow(Error);
+  it('round-trips negative boundary values', () => {
+    expect(bytesToI128(i128ToBytes(-1n))).toBe(-1n);
+    expect(bytesToI128(i128ToBytes(-128n))).toBe(-128n);
+    expect(bytesToI128(i128ToBytes(I128_MIN))).toBe(I128_MIN);
+    expect(bytesToI128(i128ToBytes(I128_MIN + 1n))).toBe(I128_MIN + 1n);
+  });
+
+  it('rejects a byte array that is not exactly 16 bytes with SplitStreamError', () => {
+    for (const [length, message] of [
+      [0, 'expected 16 bytes for an i128, received 0'],
+      [15, 'expected 16 bytes for an i128, received 15'],
+      [17, 'expected 16 bytes for an i128, received 17'],
+      [32, 'expected 16 bytes for an i128, received 32'],
+    ] as const) {
+      expect(() => bytesToI128(new Uint8Array(length))).toThrow(SplitStreamError);
+      expect(() => bytesToI128(new Uint8Array(length))).toThrow(message);
+    }
+    try {
+      bytesToI128(new Uint8Array(15));
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(SplitStreamError);
+      expect((error as Error).name).toBe('SplitStreamError');
+    }
   });
 });
 
@@ -151,13 +187,16 @@ describe('hexToBytes', () => {
     expect(() => hexToBytes('zz', 'merkle root')).toThrow('merkle root contains non-hex characters');
   });
 
-  it('throws plain Error, not a subclass', () => {
+  it('throws SplitStreamError with the context included', () => {
     try {
-      hexToBytes('zz');
+      hexToBytes('zz', 'merkle root');
       expect.unreachable();
     } catch (error) {
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).constructor).toBe(Error);
+      expect(error).toBeInstanceOf(SplitStreamError);
+      expect((error as Error).name).toBe('SplitStreamError');
+      expect((error as Error).message).toContain('merkle root');
+      expect((error as SplitStreamError).details).toContain('merkle root');
     }
+    expect(() => hexToBytes('abc', 'proof')).toThrow(SplitStreamError);
   });
 });

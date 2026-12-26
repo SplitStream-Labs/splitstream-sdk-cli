@@ -2,8 +2,8 @@ import {
   SplitStreamClient,
   buildClaimProof,
   formatTokenAmount,
-  isClaimWindowOpen,
   truncateAddress,
+  type CycleId,
   type CycleInfo,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
@@ -17,6 +17,12 @@ import {
   requireChainConfig,
   type ChainConfig,
 } from '../config.js';
+import {
+  isClaimWindowOpenWithClock,
+  resolveClaimWindowClock,
+  type ClaimWindowClock,
+} from '../claimClock.js';
+import { cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
 import { parseStrictIntFlag } from '../parse.js';
@@ -47,6 +53,7 @@ export interface ClaimFlags {
   ref?: string;
   contributor?: string;
   wallet?: string;
+  dryRun?: boolean;
   yes?: boolean;
   force?: boolean;
   withdraw?: boolean;
@@ -56,6 +63,7 @@ export interface ClaimFlags {
   networkPassphrase?: string;
   vault?: string;
   token?: string;
+  skipNetworkCheck?: boolean;
   derivationPath?: string;
   configPath?: string;
 }
@@ -65,7 +73,7 @@ export interface ClaimPlan {
   readonly chain: ChainConfig;
   readonly contributor: string;
   readonly github: string;
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly amount: bigint;
   readonly tokenDecimals: number;
   readonly proof: readonly string[];
@@ -75,9 +83,15 @@ export interface ClaimPlan {
   /** The root actually stored by the vault for this cycle. */
   readonly onChainRoot: string;
   readonly onChainRootMatches: boolean;
+  /** Sum of `entries[].amount` from the manifest, in base units. */
+  readonly manifestTotal: bigint;
+  /** `CycleInfo.totalAmount` read from the vault, in base units. */
+  readonly onChainTotal: bigint;
+  readonly onChainTotalMatches: boolean;
   readonly cycleInfo: CycleInfo;
   readonly manifestSource: string;
-  readonly walletKind: WalletKind;
+  /** Signing method actually used, set once the wallet is selected. */
+  walletKind?: WalletKind;
 }
 
 /** Machine-readable outcome printed by `claim --json`. Amounts are base-unit strings. */
@@ -88,7 +102,8 @@ export interface ClaimJsonResult {
   readonly status: 'success' | 'refused' | 'already_claimed' | 'error';
   readonly plan: {
     readonly network: string;
-    readonly cycleId: number;
+    /** Decimal string when the id exceeds Number.MAX_SAFE_INTEGER. */
+    readonly cycleId: number | string;
     readonly contributor: string;
     readonly github: string;
     readonly amount: string;
@@ -126,11 +141,11 @@ class ClaimRefusal extends Error {
   }
 }
 
-function parseCycleId(value: string | undefined): number {
+function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required; there is no way to guess which cycle to claim');
   }
-  return parseStrictIntFlag(value, { flag: '--cycle', min: 0 }) as number;
+  return parseCycleIdArg(value);
 }
 
 function parseWalletKind(value: string | undefined): WalletKind | undefined {
@@ -156,18 +171,28 @@ export async function resolveClaimant(options: {
   explicit?: string;
   devSecretKey?: string;
   walletKind?: WalletKind;
+  dryRun?: boolean;
   networkPassphrase: string;
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
   derivationPath?: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
 
-  if (options.walletKind !== 'hardware' && options.devSecretKey) {
+  if (options.dryRun && !options.devSecretKey) {
+    throw new Error(
+      '--dry-run needs --contributor <address|handle> or SPLITSTREAM_DEV_SECRET_KEY',
+    );
+  }
+
+  if ((options.dryRun || options.walletKind !== 'hardware') && options.devSecretKey) {
     const { createLocalSigner } = await import('../wallet.js');
     const signer = createLocalSigner(options.devSecretKey, options.networkPassphrase);
     return signer.getPublicKey();
   }
 
-  return readLedgerPublicKey(options.derivationPath ?? DEFAULT_LEDGER_PATH);
+  return (options.readLedgerPublicKey ?? readLedgerPublicKey)(
+    options.derivationPath ?? DEFAULT_LEDGER_PATH,
+  );
 }
 
 type Log = (text: string) => void;
@@ -184,9 +209,9 @@ async function submitTransaction(
   return result.hash;
 }
 
-function claimsOpenText(info: CycleInfo): string {
+function claimsOpenText(info: CycleInfo, clock: ClaimWindowClock): string {
   if (info.claimsStarted) return 'yes (a claim has already started) — root is final';
-  if (isClaimWindowOpen(info)) return 'yes';
+  if (isClaimWindowOpenWithClock(info, clock)) return 'yes';
   return `no — challenge window ends ${new Date(Number(info.claimsOpenAt) * 1000).toISOString()}`;
 }
 
@@ -205,6 +230,12 @@ export interface ClaimDependencies {
    * without dialing Soroban RPC. Production callers leave this unset.
    */
   client?: SplitStreamClient;
+  /** Test seam for wallet selection. */
+  promptWalletKind?: typeof promptWalletKind;
+  /** Test seam for reading the hardware wallet address. */
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
+  /** Test seam for constructing the signing wallet. */
+  resolveSigner?: typeof resolveSigner;
 }
 
 export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}): Promise<void> {
@@ -268,11 +299,16 @@ async function executeClaim(
     ...(flags.networkPassphrase ? { networkPassphrase: flags.networkPassphrase } : {}),
     ...(flags.vault ? { vaultContractId: flags.vault } : {}),
     ...(flags.token ? { tokenContractId: flags.token } : {}),
+    ...(flags.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
   });
   const chain = requireChainConfig(config);
   const devSecretKey = loadDevSecretKey();
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
+  const selectWallet = deps.promptWalletKind ?? promptWalletKind;
+  const walletKind =
+    requestedWallet ??
+    (json || flags.dryRun === true ? 'local' : await selectWallet(chain.networkPassphrase));
   const derivationPath = parseClaimDerivationPath(flags.derivationPath);
 
   const loaded = await loadManifest({
@@ -286,13 +322,20 @@ async function executeClaim(
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
-    ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    walletKind,
+    dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
+    ...(deps.readLedgerPublicKey ? { readLedgerPublicKey: deps.readLedgerPublicKey } : {}),
     derivationPath,
   });
 
   const proof = buildClaimProof(loaded.manifest, claimant);
-  const client = deps.client ?? new SplitStreamClient(chain);
+  const client =
+    deps.client ??
+    new SplitStreamClient({
+      ...chain,
+      verifyNetwork: !config.skipNetworkCheck,
+    });
   const [tokenDecimals, cycleInfo] = await Promise.all([
     client.getTokenDecimals(),
     client.getCycleInfo(proof.cycleId),
@@ -305,6 +348,8 @@ async function executeClaim(
     );
   }
 
+  const claimClock = await resolveClaimWindowClock(client);
+  const manifestTotal = loaded.manifest.entries.reduce((sum, entry) => sum + entry.amount, 0n);
   const plan: ClaimPlan = {
     chain,
     contributor: proof.contributor,
@@ -318,14 +363,31 @@ async function executeClaim(
     rootMatches: proof.rootMatches,
     onChainRoot: cycleInfo.root,
     onChainRootMatches: cycleInfo.root === proof.manifestRoot,
+    manifestTotal,
+    onChainTotal: cycleInfo.totalAmount,
+    onChainTotalMatches: manifestTotal === cycleInfo.totalAmount,
     cycleInfo,
     manifestSource: loaded.source,
-    walletKind: requestedWallet ?? 'local',
+    walletKind,
   };
+
+  // Cheap early exit: if the cycle is already claimed, stop before signing.
+  // Checked before any root/window/total failure messages so a user re-running
+  // claim after a root replacement (or after already claiming) gets the
+  // immediate, accurate "already claimed" guidance.
+  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
+  if (alreadyClaimed) {
+    throw new ClaimRefusal(
+      'ALREADY_CLAIMED',
+      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
+        `Use \`splitstream withdraw --contributor ${plan.contributor}\` to withdraw the credited balance, or ` +
+        '`splitstream status --contributor <address>` to see the current balance and vesting schedule.',
+    );
+  }
 
   state.plan = {
     network: networkLabel(chain.networkPassphrase),
-    cycleId: plan.cycleId,
+    cycleId: cycleIdToJson(plan.cycleId),
     contributor: plan.contributor,
     github: plan.github,
     amount: plan.amount.toString(),
@@ -336,7 +398,7 @@ async function executeClaim(
     rootMatches: plan.rootMatches,
     onChainRoot: plan.onChainRoot,
     onChainRootMatches: plan.onChainRootMatches,
-    claimsOpen: isClaimWindowOpen(plan.cycleInfo),
+    claimsOpen: isClaimWindowOpenWithClock(plan.cycleInfo, claimClock),
     claimsOpenAt: new Date(Number(plan.cycleInfo.claimsOpenAt) * 1000).toISOString(),
   };
 
@@ -349,12 +411,16 @@ async function executeClaim(
         ['contributor', `${truncateAddress(plan.contributor)} (+${plan.github})`],
         ['amount', `${formatTokenAmount(plan.amount, plan.tokenDecimals)} tokens`],
         ['manifest', plan.manifestSource],
+        ['proof length', `${plan.proof.length} nodes`],
         ['recomputed root', plan.computedRoot],
         ['manifest root', plan.manifestRoot],
         ['root check', plan.rootMatches ? 'matches' : 'MISMATCH'],
         ['on-chain root', plan.onChainRoot],
         ['on-chain check', plan.onChainRootMatches ? 'matches' : 'MISMATCH'],
-        ['claims open', claimsOpenText(plan.cycleInfo)],
+        ['manifest total', `${formatTokenAmount(plan.manifestTotal, plan.tokenDecimals)} tokens`],
+        ['on-chain total', `${formatTokenAmount(plan.onChainTotal, plan.tokenDecimals)} tokens`],
+        ['total check', plan.onChainTotalMatches ? 'matches' : 'MISMATCH'],
+        ['claims open', claimsOpenText(plan.cycleInfo, claimClock)],
       ],
     )}\n`,
   );
@@ -387,34 +453,50 @@ async function executeClaim(
     log(warn('on-chain root mismatch ignored because --force was passed.\n'));
   }
 
+  // A matching root is not enough if the manifest records a different total
+  // allocation than the vault: the amounts below would not add up to the
+  // cycle record and the claim amount may be wrong.
+  if (!plan.onChainTotalMatches) {
+    const dustNote =
+      loaded.manifest.dustRemainder > 0n
+        ? ` (manifest dust remainder: ${formatTokenAmount(loaded.manifest.dustRemainder, plan.tokenDecimals)} tokens, ` +
+          `pool funded: ${formatTokenAmount(loaded.manifest.poolAmount, plan.tokenDecimals)} tokens)`
+        : '';
+    const detail =
+      `the manifest allocates ${formatTokenAmount(plan.manifestTotal, plan.tokenDecimals)} tokens across ` +
+      `${loaded.manifest.entries.length} entries${dustNote}, but the vault's cycle record says ` +
+      `totalAmount is ${formatTokenAmount(plan.onChainTotal, plan.tokenDecimals)} tokens ` +
+      `(${plan.onChainTotal} base units).`;
+    if (flags.force !== true) {
+      throw new Error(
+        `${detail} The manifest and the vault disagree on the cycle total; refusing to claim. ` +
+          'Re-fetch the current manifest, or pass --force only if you are certain.',
+      );
+    }
+    process.stdout.write(warn(`${detail} Total mismatch ignored because --force was passed.\n`));
+  }
+
   // A posted root sits in a 24-hour challenge window before claims open. The
   // contract is the authority, but refusing here avoids a guaranteed failure.
-  if (!isClaimWindowOpen(plan.cycleInfo) && flags.force !== true) {
+  if (!isClaimWindowOpenWithClock(plan.cycleInfo, claimClock) && flags.force !== true) {
     throw new ClaimRefusal(
       'CHALLENGE_WINDOW_OPEN',
       `cycle ${plan.cycleId} is still in its 24-hour challenge window; claims open at ` +
-        `${claimsOpenText(plan.cycleInfo)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
+        `${claimsOpenText(plan.cycleInfo, claimClock)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
         'Wait for the window to elapse, or pass --force to submit anyway.',
     );
   }
-  if (!isClaimWindowOpen(plan.cycleInfo)) {
+  if (!isClaimWindowOpenWithClock(plan.cycleInfo, claimClock)) {
     log(
       warn('challenge window is still open; submitting because --force was passed.\n'),
     );
   }
 
-  // Cheap early exit: if the cycle is already claimed, stop before signing.
-  const alreadyClaimed = await client.hasClaimed(plan.cycleId, plan.contributor);
-  if (alreadyClaimed) {
-    throw new ClaimRefusal(
-      'ALREADY_CLAIMED',
-      `${truncateAddress(plan.contributor)} has already claimed cycle ${plan.cycleId}. ` +
-        'Use `splitstream status --contributor <address>` to see the current balance and vesting schedule.',
-    );
+  log(note(`Signing method: ${walletKind}\n`));
+  if (flags.dryRun === true) {
+    log(note('\nDry run complete; no wallet or transaction was touched.\n'));
+    return;
   }
-
-  const walletKind =
-    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
 
   const proceed =
     flags.yes === true ||
@@ -427,14 +509,15 @@ async function executeClaim(
     return;
   }
 
-  const claimSigner = await resolveSigner({
+  const signerResolver = deps.resolveSigner ?? resolveSigner;
+  const claimSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const claimTx = await client.buildClaimTx(plan.contributor, plan.cycleId, plan.amount, plan.proof);
@@ -450,7 +533,8 @@ async function executeClaim(
   // Step two is a separate transaction with its own signature. Contributors
   // usually want both, so offer it immediately - but never merge the steps.
   if (flags.withdraw === false) {
-    log(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n'));
+    log(note('\nSkipping withdraw (--no-withdraw). The claim stays credited inside the vault.\n' +
+      `Run \`splitstream withdraw --contributor ${plan.contributor}\` to move it out later.\n`));
     return;
   }
 
@@ -460,23 +544,24 @@ async function executeClaim(
     (await confirm(
       'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
       true,
+      '--no-withdraw',
     ));
   if (!wantsWithdraw) {
     log(
-      note('\nFine - the balance is credited. Run `splitstream claim --cycle ' + plan.cycleId + '` again, ' +
-        'or call withdraw later, to move it out.\n'),
+      note(`\nThe balance is credited. Run \`splitstream withdraw --contributor ${plan.contributor}\` ` +
+        'to move it out later.\n'),
     );
     return;
   }
 
-  const withdrawSigner = await resolveSigner({
+  const withdrawSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const withdrawTx = await client.buildWithdrawTx(plan.contributor);
@@ -511,6 +596,7 @@ export function registerClaimCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
     .action(async (options: ClaimFlags, command: Command) => {
       const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
       await runClaim({

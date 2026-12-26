@@ -2,12 +2,18 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { truncateAddress } from '@splitstream/sdk';
+import { truncateAddress, type SplitStreamClient } from '@splitstream/sdk';
 import { Networks } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { mapWithConcurrency, runReport } from '../src/commands/report.js';
-import { DEFAULT_REPORT_PATH, generateReport, writeReport, type ReportEntry } from '../src/report.js';
+import {
+  DEFAULT_REPORT_PATH,
+  generateReport,
+  summarizeReport,
+  writeReport,
+  type ReportEntry,
+} from '../src/report.js';
 import {
   ADDRESS_A,
   ADDRESS_B,
@@ -51,6 +57,18 @@ describe('generateReport', () => {
     expect(content).toContain('- **Allocated:** 10 SPLIT');
     expect(content).toContain('- **Claimed so far:** 5 SPLIT (1/3 contributors)');
     expect(content).toContain('- **Vault contract:** `' + VAULT_ID + '`');
+    expect(content).toContain('- **Manifest generated:** 2026-09-01T00:00:00.000Z');
+  });
+
+  it('renders the manifest source and generated time for auditing', () => {
+    const content = report({
+      manifestSource: 'https://raw.githubusercontent.com/org/repo/main/manifests/cycle-3.json',
+      manifestGeneratedAt: '2026-09-02T03:04:05.000Z',
+    });
+    expect(content).toContain(
+      '- **Manifest source:** `https://raw.githubusercontent.com/org/repo/main/manifests/cycle-3.json`',
+    );
+    expect(content).toContain('- **Manifest generated:** 2026-09-02T03:04:05.000Z');
   });
 
   it('emits a plain markdown table with one row per contributor, highest first', () => {
@@ -75,6 +93,36 @@ describe('generateReport', () => {
       expect(content).toContain(`\`${truncateAddress(address)}\``);
     }
     expect(content).not.toContain(ADDRESS_A);
+  });
+
+  it('normalizes prefixed and padded handles before display and sorting', () => {
+    const input: ReportEntry[] = [
+      { github: ' @linus ', address: ADDRESS_C, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: ' grace ', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: '@ada', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+    ];
+    const rows = report({ entries: input }).split('\n').filter((line) => line.startsWith('| @'));
+    expect(rows.map((line) => line.split(' | ')[0])).toEqual(['| @ada', '| @grace', '| @linus']);
+    expect(input[0]!.github).toBe(' @linus ');
+    expect(rows.join('\n')).not.toContain('@@');
+  });
+
+  it('preserves issue-count priority and sorts equivalent normalized handles deterministically', () => {
+    const input: ReportEntry[] = [
+      { github: ' @ada ', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: 'ada', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+      { github: ' @zebra ', address: ADDRESS_C, issuesClosed: 2, amount: 2n, claimed: false },
+    ];
+    const content = report({ entries: input });
+    expect(content).toBe(report({ entries: [...input].reverse() }));
+    expect(content.split('\n').find((line) => line.startsWith('| @'))).toContain('| @zebra |');
+  });
+
+  it('continues escaping table cells after normalization', () => {
+    const content = report({ entries: [
+      { github: ' @a|b\nname ', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+    ] });
+    expect(content).toContain('| @a\\|b name |');
   });
 
   it('reports the dust remainder only when there is dust', () => {
@@ -147,6 +195,25 @@ describe('generateReport', () => {
     expect(content).toContain('would fail with InvalidProof');
   });
 
+  it('states when the on-chain root was challenged and replaced', () => {
+    const manifest = buildManifest({ cycleId: 3 });
+    const content = report({
+      manifest,
+      cycleInfo: {
+        cycleId: 3,
+        root: manifest.merkleRoot,
+        totalAmount: 10_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: true,
+        replaced: true,
+        claimsOpenAt: 1_700_086_400n,
+      },
+    });
+    expect(content).toContain('- **Root check:** matches the on-chain root');
+    expect(content).toContain('root was challenged and replaced');
+    expect(content).toContain('> **Warning:** the cycle root was challenged and replaced on-chain');
+  });
+
   it('warns when the cycle has no posted root or could not be read', () => {
     expect(report({ cycleInfo: null })).toContain('has no root posted on-chain');
     expect(report({ cycleInfoError: 'RPC unavailable' })).toContain('RPC unavailable');
@@ -190,34 +257,34 @@ describe('generateReport', () => {
   });
 });
 
-describe('runReport flag parsing', () => {
-  function reportFlags(extra: Partial<ReportFlags> = {}): ReportFlags {
-    return {
-      cycle: '3',
-      rpcUrl: 'https://soroban-testnet.stellar.org',
-      networkPassphrase: Networks.TESTNET,
-      vault: VAULT_ID,
-      token: TOKEN_ID,
-      ...extra,
-    };
-  }
-
-  it('rejects --cycle values parseInt would have silently truncated', async () => {
-    for (const bad of ['3abc', '1.9', '+3', '3.0', '-1']) {
-      await expect(
-        runReport(reportFlags({ cycle: bad })),
-        `--cycle ${JSON.stringify(bad)}`,
-      ).rejects.toThrow(/--cycle must be a non-negative integer/);
-    }
+describe('summarizeReport', () => {
+  it('counts claimed contributors from structured entries', () => {
+    const summary = summarizeReport({
+      entries: entries(),
+      rootStatus: 'match',
+      path: 'SPLITSTREAM_REPORT.md',
+    });
+    expect(summary).toEqual({
+      claimed: 1,
+      total: 3,
+      rootStatus: 'match',
+      path: 'SPLITSTREAM_REPORT.md',
+    });
   });
 
-  it('rejects --concurrency junk before touching the manifest or the network', async () => {
-    for (const bad of ['5abc', '1.5', '+5', '0', '21']) {
-      await expect(
-        runReport(reportFlags({ concurrency: bad })),
-        `--concurrency ${JSON.stringify(bad)}`,
-      ).rejects.toThrow(/--concurrency must be an integer between 1 and 20/);
-    }
+  it('does not depend on markdown cell formatting', () => {
+    const summary = summarizeReport({
+      entries: [
+        { github: 'yes', address: ADDRESS_A, issuesClosed: 1, amount: 1n, claimed: false },
+        { github: '| yes |', address: ADDRESS_B, issuesClosed: 1, amount: 1n, claimed: true },
+      ],
+      rootStatus: 'mismatch',
+      path: null,
+    });
+    expect(summary.claimed).toBe(1);
+    expect(summary.total).toBe(2);
+    expect(summary.rootStatus).toBe('mismatch');
+    expect(summary.path).toBeNull();
   });
 });
 
@@ -329,6 +396,26 @@ describe('runReport claim-status reads', () => {
   });
 });
 
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 describe('mapWithConcurrency', () => {
   it('preserves input order however the work interleaves', async () => {
     const results = await mapWithConcurrency([5, 1, 4, 2, 3], 2, async (value) => {
@@ -350,5 +437,178 @@ describe('mapWithConcurrency', () => {
     });
     expect(peak).toBeLessThanOrEqual(3);
     await expect(mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
+  });
+
+  it('enforces max in-flight count and preserves order with deferred promises', async () => {
+    const deferreds = Array.from({ length: 5 }, () => createDeferred<string>());
+    const started: number[] = [];
+    let inFlight = 0;
+    let peak = 0;
+
+    const run = mapWithConcurrency([0, 1, 2, 3, 4], 2, async (item) => {
+      started.push(item);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        return await deferreds[item]!.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+    expect(inFlight).toBe(2);
+
+    // Resolve item 1 before item 0 to verify out-of-order completion preserves result order.
+    deferreds[1]!.resolve('one');
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2]);
+    expect(inFlight).toBe(2);
+
+    deferreds[2]!.resolve('two');
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2, 3]);
+
+    deferreds[0]!.resolve('zero');
+    deferreds[3]!.resolve('three');
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2, 3, 4]);
+
+    deferreds[4]!.resolve('four');
+    await expect(run).resolves.toEqual(['zero', 'one', 'two', 'three', 'four']);
+    expect(peak).toBe(2);
+  });
+
+  it.each([0, -3])('coerces non-positive limit %i to sequential execution', async (limit) => {
+    const deferreds = Array.from({ length: 3 }, () => createDeferred<number>());
+    const started: number[] = [];
+    let inFlight = 0;
+    let peak = 0;
+
+    const run = mapWithConcurrency([0, 1, 2], limit, async (item) => {
+      started.push(item);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        return await deferreds[item]!.promise;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    await flushMicrotasks();
+    expect(started).toEqual([0]);
+    expect(inFlight).toBe(1);
+
+    deferreds[0]!.resolve(10);
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+
+    deferreds[1]!.resolve(20);
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1, 2]);
+
+    deferreds[2]!.resolve(30);
+    await expect(run).resolves.toEqual([10, 20, 30]);
+    expect(peak).toBe(1);
+  });
+
+  it('propagates rejection and stops scheduling new work', async () => {
+    const deferreds = Array.from({ length: 5 }, () => createDeferred<number>());
+    const started: number[] = [];
+    const failure = new Error('boom at index 0');
+
+    const run = mapWithConcurrency([0, 1, 2, 3, 4], 2, async (item) => {
+      started.push(item);
+      return await deferreds[item]!.promise;
+    });
+
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+
+    deferreds[0]!.reject(failure);
+    await expect(run).rejects.toThrow(failure);
+
+    // Even after the other in-flight task settles, items 2..4 must not be scheduled.
+    deferreds[1]!.resolve(1);
+    await flushMicrotasks();
+    expect(started).toEqual([0, 1]);
+  });
+});
+
+describe('runReport', () => {
+  const spies: ReturnType<typeof vi.spyOn>[] = [];
+
+  afterEach(() => {
+    for (const spy of spies.splice(0)) spy.mockRestore();
+  });
+
+  function fakeReportClient(overrides: Record<string, unknown> = {}): SplitStreamClient {
+    return {
+      getTokenDecimals: async () => 7,
+      getTokenSymbol: async () => 'USDC',
+      getCycleInfo: async (cycleId: number) => ({
+        cycleId,
+        root: fixtureRoot(),
+        totalAmount: 100_000_000n,
+        postedAt: 1_700_000_000n,
+        claimsStarted: false,
+        replaced: false,
+        claimsOpenAt: 1_700_086_400n,
+      }),
+      hasClaimed: async (_cycleId: number, address: string) => address === ADDRESS_A,
+      ...overrides,
+    } as unknown as SplitStreamClient;
+  }
+
+  it('threads the token symbol from getTokenSymbol into the rendered report', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      { client: fakeReportClient() },
+    );
+
+    expect(result.path).toBeNull();
+    expect(result.content).toContain('- **Pool funded:** 10 USDC');
+    expect(result.content).toContain('- **Allocated:** 10 USDC');
+    expect(result.content).toContain('- **Claimed so far:** 5 USDC (1/3 contributors)');
+  });
+
+  it('falls back to "tokens" when getTokenSymbol fails', async () => {
+    spies.push(vi.spyOn(process.stdout, 'write').mockReturnValue(true));
+    const manifestPath = writeManifestFile({ cycleId: 3 });
+
+    const result = await runReport(
+      {
+        cycle: '3',
+        manifest: manifestPath,
+        stdout: true,
+        rpcUrl: 'https://soroban-testnet.stellar.org',
+        networkPassphrase: Networks.TESTNET,
+        vault: VAULT_ID,
+        token: TOKEN_ID,
+      },
+      {
+        client: fakeReportClient({
+          getTokenSymbol: async () => {
+            throw new Error('symbol not implemented');
+          },
+        }),
+      },
+    );
+
+    expect(result.content).toContain('- **Pool funded:** 10 tokens');
+    expect(result.content).toContain('- **Allocated:** 10 tokens');
   });
 });

@@ -1,5 +1,48 @@
 import { StrKey } from '@stellar/stellar-sdk';
 
+import { SplitStreamError } from './errors.js';
+
+/** Largest value a Soroban `u64` can hold. */
+export const U64_MAX = 0xffff_ffff_ffff_ffffn;
+
+/**
+ * A cycle id. Cycle ids are `u64` on-chain. A JS `number` is accepted for
+ * convenience but must be a safe integer, so ids above
+ * `Number.MAX_SAFE_INTEGER` must be passed as a `bigint`.
+ */
+export type CycleId = number | bigint;
+
+/**
+ * Validates a cycle id (or any `u64`) and returns it as a `bigint`.
+ *
+ * Rejecting unsafe numbers is the point: `Number` silently rounds above
+ * `2^53 - 1`, which would encode a different cycle than the caller asked for.
+ *
+ * @param value - cycle id as a number or bigint
+ * @param what - field name used in error messages
+ */
+export function normalizeCycleId(value: unknown, what = 'cycleId'): bigint {
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > U64_MAX) {
+      throw new SplitStreamError(`expected ${what} to be an unsigned 64-bit integer, received ${value.toString()}`);
+    }
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new SplitStreamError(
+        `expected ${what} to be a safe integer or a bigint; ${String(value)} is outside the safe integer range. ` +
+          'Pass the value as a bigint when it exceeds Number.MAX_SAFE_INTEGER.',
+      );
+    }
+    if (value < 0) {
+      throw new SplitStreamError(`expected ${what} to be an unsigned 64-bit integer, received ${value}`);
+    }
+    return BigInt(value);
+  }
+  throw new SplitStreamError(`expected ${what} to be a number or bigint, received ${typeof value}`);
+}
+
 /**
  * Shared data shapes.
  *
@@ -60,7 +103,7 @@ export interface ManifestEntry {
 
 /** A parsed, validated cycle manifest. */
 export interface Manifest {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly generatedAt: string;
   /** Total amount funded into the cycle pool, in base units. */
   readonly poolAmount: bigint;
@@ -84,8 +127,8 @@ export const CLAIM_CHALLENGE_WINDOW_SECS = 86_400n;
  * and the first successful claim sets `claimsStarted`, which finalizes it.
  */
 export interface CycleInfo {
-  /** Cycle id the record was read for. */
-  readonly cycleId: number;
+  /** Cycle id the record was read for, in the representation it was requested. */
+  readonly cycleId: CycleId;
   /** Merkle root for the cycle, lowercase hex. */
   readonly root: string;
   /** Total amount the manifest allocates for this cycle, in base units. */
@@ -101,17 +144,37 @@ export interface CycleInfo {
 }
 
 /**
+ * Default margin, in seconds, for callers that fall back to the local clock.
+ *
+ * The window is treated as open only after this margin has elapsed past
+ * `claimsOpenAt`, so a fast local clock cannot submit before the contract's
+ * challenge window closes. Prefer the latest ledger close time from Soroban
+ * RPC (`SplitStreamClient.getLedgerCloseTimeSeconds`) when it is available.
+ */
+export const CLAIM_CLOCK_SKEW_TOLERANCE_SECS = 30n;
+
+/**
  * True once the challenge window has elapsed (or a claim has already started).
  *
- * @param nowSeconds - current Unix time; defaults to the local clock, which is
- * the caller's best approximation of ledger time. The contract remains the
- * authority and returns `ClaimsNotYetOpen` before the window closes.
+ * @param nowSeconds - current Unix time; defaults to the local clock. Prefer
+ *   the latest ledger close time from Soroban RPC when available.
+ * @param skewToleranceSeconds - extra margin that must elapse past
+ *   `claimsOpenAt` before the window counts as open. Defaults to `0n`; local
+ *   clock fallbacks should pass {@link CLAIM_CLOCK_SKEW_TOLERANCE_SECS}. The
+ *   contract remains the authority and returns `ClaimsNotYetOpen` before the
+ *   window closes.
  */
 export function isClaimWindowOpen(
   info: CycleInfo,
   nowSeconds: bigint = BigInt(Math.floor(Date.now() / 1000)),
+  skewToleranceSeconds: bigint = 0n,
 ): boolean {
-  return info.claimsStarted || nowSeconds >= info.claimsOpenAt;
+  if (skewToleranceSeconds < 0n) {
+    throw new SplitStreamError(
+      `skewToleranceSeconds must be non-negative, received ${skewToleranceSeconds.toString()}`,
+    );
+  }
+  return info.claimsStarted || nowSeconds - skewToleranceSeconds >= info.claimsOpenAt;
 }
 
 /**
@@ -120,7 +183,8 @@ export function isClaimWindowOpen(
  * Accepts the map/struct form Soroban decodes contract types into (snake_case
  * or camelCase keys), and returns `null` for a cycle that has not been posted.
  */
-export function parseCycleInfo(value: unknown, cycleId: number): CycleInfo | null {
+export function parseCycleInfo(value: unknown, cycleId: CycleId): CycleInfo | null {
+  normalizeCycleId(cycleId);
   if (value === null || value === undefined) return null;
 
   if (value instanceof Map) {
@@ -205,6 +269,20 @@ export function isValidContractId(value: string): boolean {
   return typeof value === 'string' && StrKey.isValidContract(value);
 }
 
+/** True when `value` is an absolute `http://` or `https://` URL. */
+export function isValidRpcUrl(value: string): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed === '') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+}
+
 function asRecord(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new ManifestParseError(`${what} must be a JSON object`);
@@ -250,6 +328,44 @@ function asInteger(value: unknown, what: string): number {
       throw new ManifestParseError(`${what} is out of range: ${value}`);
     }
     return parsed;
+  }
+  throw new ManifestParseError(`${what} must be an integer, received ${JSON.stringify(value)}`);
+}
+
+/**
+ * Parses a cycle id without losing precision. Safe values come back as a
+ * `number` (the historical shape); larger `u64`s come back as a `bigint`.
+ */
+function asCycleId(value: unknown, what: string): CycleId {
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > U64_MAX) {
+      throw new ManifestParseError(`${what} must be a u64, received ${value.toString()}`);
+    }
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new ManifestParseError(
+        `${what} must be encoded as a string or bigint; the number ${String(value)} exceeds the safe integer range`,
+      );
+    }
+    if (value < 0) {
+      throw new ManifestParseError(`${what} must not be negative`);
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new ManifestParseError(
+        `${what} must be a non-negative integer, received ${JSON.stringify(value)}`,
+      );
+    }
+    const parsed = BigInt(trimmed);
+    if (parsed > U64_MAX) {
+      throw new ManifestParseError(`${what} must be a u64, received ${value}`);
+    }
+    return parsed <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(parsed) : parsed;
   }
   throw new ManifestParseError(`${what} must be an integer, received ${JSON.stringify(value)}`);
 }
@@ -350,7 +466,7 @@ export function parseManifest(raw: unknown): Manifest {
     dustValue === undefined ? 0n : asBigIntAmount(dustValue, 'manifest.dustRemainder');
 
   return {
-    cycleId: asInteger(cycleValue, 'manifest.cycleId'),
+    cycleId: asCycleId(cycleValue, 'manifest.cycleId'),
     generatedAt: generatedAtValue === undefined ? '' : String(generatedAtValue),
     poolAmount: asBigIntAmount(poolValue, 'manifest.poolAmount'),
     totalIssuesClosed,
@@ -370,6 +486,25 @@ function findDuplicateAddresses(entries: readonly ManifestEntry[]): string[] {
   return [...duplicates];
 }
 
+function validateVesting(info: VestingInfo): VestingInfo {
+  if (info.total < 0n) {
+    throw new ManifestParseError('vesting.total must be non-negative');
+  }
+  if (info.claimed < 0n) {
+    throw new ManifestParseError('vesting.claimed must be non-negative');
+  }
+  if (info.startLedger < 0) {
+    throw new ManifestParseError('vesting.startLedger must be non-negative');
+  }
+  if (info.durationLedgers < 0) {
+    throw new ManifestParseError('vesting.durationLedgers must be non-negative');
+  }
+  if (info.claimed > info.total) {
+    throw new ManifestParseError('vesting.claimed cannot exceed vesting.total');
+  }
+  return info;
+}
+
 /**
  * Normalizes the value returned by the vault's `get_vesting`.
  *
@@ -386,17 +521,17 @@ export function parseVesting(value: unknown): VestingInfo | null {
 
   if (Array.isArray(value)) {
     if (value.length === 0) return null;
-    if (value.length < 4) {
+    if (value.length !== 4) {
       throw new ManifestParseError(
-        `get_vesting returned a ${value.length}-element tuple; expected at least 4 elements`,
+        `get_vesting returned a ${value.length}-element tuple; expected 4 elements`,
       );
     }
-    return {
+    return validateVesting({
       total: asBigIntAmount(value[0], 'vesting.total'),
       claimed: asBigIntAmount(value[1], 'vesting.claimed'),
       startLedger: asInteger(value[2], 'vesting.startLedger'),
       durationLedgers: asInteger(value[3], 'vesting.durationLedgers'),
-    };
+    });
   }
 
   if (value instanceof Map) {
@@ -408,15 +543,45 @@ export function parseVesting(value: unknown): VestingInfo | null {
   const claimed = pick(record, ['claimed', 'claimedAmount', 'claimed_amount']);
   const startLedger = pick(record, ['startLedger', 'start_ledger', 'start']);
   const duration = pick(record, ['durationLedgers', 'duration_ledgers', 'duration']);
-  if (total === undefined && claimed === undefined && startLedger === undefined) {
+  if (
+    total === undefined &&
+    claimed === undefined &&
+    startLedger === undefined &&
+    duration === undefined
+  ) {
     return null;
   }
-  return {
-    total: asBigIntAmount(total ?? 0n, 'vesting.total'),
-    claimed: asBigIntAmount(claimed ?? 0n, 'vesting.claimed'),
-    startLedger: asInteger(startLedger ?? 0, 'vesting.startLedger'),
-    durationLedgers: asInteger(duration ?? 0, 'vesting.durationLedgers'),
-  };
+
+  const parsedTotal = total === undefined ? undefined : asBigIntAmount(total, 'vesting.total');
+  const parsedClaimed =
+    claimed === undefined ? undefined : asBigIntAmount(claimed, 'vesting.claimed');
+  const parsedStartLedger =
+    startLedger === undefined ? undefined : asInteger(startLedger, 'vesting.startLedger');
+  const parsedDuration =
+    duration === undefined ? undefined : asInteger(duration, 'vesting.durationLedgers');
+
+  if (
+    parsedTotal === undefined ||
+    parsedClaimed === undefined ||
+    parsedStartLedger === undefined ||
+    parsedDuration === undefined
+  ) {
+    const missing: string[] = [];
+    if (parsedTotal === undefined) missing.push('total');
+    if (parsedClaimed === undefined) missing.push('claimed');
+    if (parsedStartLedger === undefined) missing.push('startLedger');
+    if (parsedDuration === undefined) missing.push('durationLedgers');
+    throw new ManifestParseError(
+      `get_vesting returned a partial schedule missing ${missing.join(', ')}`,
+    );
+  }
+
+  return validateVesting({
+    total: parsedTotal,
+    claimed: parsedClaimed,
+    startLedger: parsedStartLedger,
+    durationLedgers: parsedDuration,
+  });
 }
 
 /** Finds a contributor entry by Stellar address, or by GitHub handle as a fallback. */
@@ -424,8 +589,11 @@ export function findManifestEntry(
   manifest: Manifest,
   identifier: string,
 ): ManifestEntry | undefined {
-  const byAddress = manifest.entries.find((entry) => entry.stellar === identifier);
+  const normalized = identifier.trim();
+  if (normalized === '') return undefined;
+  const byAddress = manifest.entries.find((entry) => entry.stellar === normalized);
   if (byAddress) return byAddress;
-  const handle = identifier.replace(/^@/, '').toLowerCase();
+  const handle = normalized.replace(/^@/, '').toLowerCase();
+  if (handle === '') return undefined;
   return manifest.entries.find((entry) => entry.github.toLowerCase() === handle);
 }

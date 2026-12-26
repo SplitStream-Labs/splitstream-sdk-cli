@@ -2,24 +2,25 @@ import {
   SplitStreamClient,
   formatTokenAmount,
   formatTokenAmountWithSeparators,
-  isClaimWindowOpen,
   isValidStellarAddress,
   truncateAddress,
+  type CycleId,
   type CycleInfo,
   type Manifest,
   type VestingInfo,
 } from '@splitstream/sdk';
 import type { Command } from 'commander';
 
+import {
+  isClaimWindowOpenWithClock,
+  localClaimWindowClock,
+  resolveClaimWindowClock,
+  type ClaimWindowClock,
+} from '../claimClock.js';
 import { mapWithConcurrency } from '../concurrency.js';
 import { loadConfig, networkLabel, requireChainConfig } from '../config.js';
-import {
-  ManifestNotFoundError,
-  discoverManifestCycleIds,
-  loadManifest,
-  type FetchTextLike,
-  type ManifestNotFoundSource,
-} from '../manifest.js';
+import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
+import { ManifestNotFoundError, discoverManifestCycleIds, loadManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
 import { parseStrictIntFlag } from '../parse.js';
 
@@ -44,6 +45,7 @@ export interface StatusFlags {
   repo?: string;
   ref?: string;
   json?: boolean;
+  skipNetworkCheck?: boolean;
   verbose?: boolean;
 }
 
@@ -62,7 +64,7 @@ function parseConcurrency(value: string | undefined): number {
 }
 
 export interface CycleStatus {
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   /** Posted cycle record, or null when no root has been posted. */
   readonly info: CycleInfo | null;
   /** Whether the queried contributor has claimed, or null without one. */
@@ -74,16 +76,16 @@ export interface ContributorStatus {
   /** Amount sitting in the vault, claimed but not yet withdrawn. */
   readonly balance: bigint;
   readonly vesting: VestingInfo | null;
-  readonly claimedCycles: readonly number[];
+  readonly claimedCycles: readonly CycleId[];
   /** Posted, unclaimed cycles whose challenge window has elapsed. */
-  readonly pendingCycles: readonly number[];
+  readonly pendingCycles: readonly CycleId[];
   /** Posted cycles still inside the 24h challenge window. */
-  readonly challengeCycles: readonly number[];
+  readonly challengeCycles: readonly CycleId[];
 }
 
 export interface ManifestSummary {
   readonly source: string;
-  readonly cycleId: number;
+  readonly cycleId: CycleId;
   readonly poolAmount: bigint;
   readonly totalIssuesClosed: number;
   readonly contributorCount: number;
@@ -117,6 +119,8 @@ export interface StatusResult {
   readonly vaultContractId: string;
   readonly tokenContractId: string;
   readonly tokenDecimals: number;
+  /** Payout token symbol read from the token contract, or null when unavailable. */
+  readonly tokenSymbol: string | null;
   /** Total token balance held by the vault, including liabilities. */
   readonly reserveBalance: bigint;
   /** Tokens above credited balances and vesting liability. */
@@ -131,6 +135,8 @@ export interface StatusResult {
   readonly reserveInvariant?: ReserveInvariantCheck;
   readonly cycles: readonly CycleStatus[];
   readonly contributor: ContributorStatus | null;
+  /** Clock used to classify cycles against the challenge window. */
+  readonly claimClock: ClaimWindowClock;
   readonly manifest: ManifestSummary | null;
   /**
    * A malformed manifest is reported, never mistaken for a missing one.
@@ -155,20 +161,24 @@ export interface StatusResult {
  * anchor comes from the local `manifests/` directory when there is one, and
  * falls back to counting up from cycle 1. `--cycle` pins it exactly.
  */
-export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): number[] {
+export function resolveCycleIds(flags: StatusFlags, cwd: string = process.cwd()): CycleId[] {
   if (flags.cycle !== undefined) {
-    return [parseStrictIntFlag(flags.cycle, { flag: '--cycle', min: 0 }) as number];
+    return [parseCycleIdArg(flags.cycle)];
   }
 
   const count = parseStrictIntFlag(flags.cycles, { flag: '--cycles', min: 1, max: 200 }) ?? 5;
 
   const known = discoverManifestCycleIds(cwd);
-  const anchor = known.length > 0 ? (known[known.length - 1] as number) : count;
+  // When manifests exist, anchor to the most recent cycle id.
+  // When none exist, anchor at count - 1 so that --cycles N returns 0..N-1
+  // (cycle ids are zero-based).
+  const anchor = known.length > 0 ? (known[known.length - 1] as CycleId) : count - 1;
+  const anchorBig = BigInt(anchor);
 
-  const ids: number[] = [];
+  const ids: CycleId[] = [];
   for (let offset = count - 1; offset >= 0; offset -= 1) {
-    const id = anchor - offset;
-    if (id >= 0) ids.push(id);
+    const id = anchorBig - BigInt(offset);
+    if (id >= 0n) ids.push(cycleIdFromBigInt(id));
   }
   return ids;
 }
@@ -208,16 +218,26 @@ export async function collectStatus(
     throw new Error(`Invalid Stellar address for --contributor: "${flags.contributor}"`);
   }
 
-  const [tokenDecimals, reserveBalance, availableFunds, totalCredited, vestingReserved] =
-    await Promise.all([
-      client.getTokenDecimals(),
-      client.getReserveBalance(),
-      client.getAvailableFunds(),
-      client.getTotalCredited(),
-      client.getVestingReserved(),
-    ]);
+  const [
+    tokenDecimals,
+    tokenSymbol,
+    reserveBalance,
+    availableFunds,
+    totalCredited,
+    vestingReserved,
+  ] = await Promise.all([
+    client.getTokenDecimals(),
+    typeof client.getTokenSymbol === 'function'
+      ? client.getTokenSymbol().catch(() => null)
+      : Promise.resolve(null),
+    client.getReserveBalance(),
+    client.getAvailableFunds(),
+    client.getTotalCredited(),
+    client.getVestingReserved(),
+  ]);
   const cycleIds = resolveCycleIds(flags, cwd);
   const concurrency = parseConcurrency(flags.concurrency);
+  const claimClock = await resolveClaimWindowClock(client);
 
   const cycles: CycleStatus[] = await mapWithConcurrency(
     cycleIds,
@@ -247,13 +267,17 @@ export async function collectStatus(
       pendingCycles: cycles
         .filter(
           (entry) =>
-            entry.info !== null && entry.hasClaimed === false && isClaimWindowOpen(entry.info),
+            entry.info !== null &&
+            entry.hasClaimed === false &&
+            isClaimWindowOpenWithClock(entry.info, claimClock),
         )
         .map((entry) => entry.cycleId),
       challengeCycles: cycles
         .filter(
           (entry) =>
-            entry.info !== null && entry.hasClaimed === false && !isClaimWindowOpen(entry.info),
+            entry.info !== null &&
+            entry.hasClaimed === false &&
+            !isClaimWindowOpenWithClock(entry.info, claimClock),
         )
         .map((entry) => entry.cycleId),
     };
@@ -301,6 +325,7 @@ export async function collectStatus(
   return {
     ...meta,
     tokenDecimals,
+    tokenSymbol,
     reserveBalance,
     availableFunds,
     totalCredited,
@@ -313,6 +338,7 @@ export async function collectStatus(
     }),
     cycles,
     contributor,
+    claimClock,
     manifest,
     manifestError,
     manifestNotFoundSource,
@@ -324,21 +350,28 @@ function shortRoot(root: string | null): string {
 }
 
 /** One-word state of a posted cycle, including the challenge window. */
-export function cycleStatusText(cycle: CycleStatus): string {
+export function cycleStatusText(
+  cycle: CycleStatus,
+  clock: ClaimWindowClock = localClaimWindowClock(),
+): string {
   if (cycle.info === null) return 'not posted';
-  if (cycle.info.claimsStarted) return 'claims started';
-  if (isClaimWindowOpen(cycle.info)) return 'claims open';
+  const replaced = cycle.info.replaced ? 'replaced; ' : '';
+  if (cycle.info.claimsStarted) return `${replaced}claims started`;
+  if (isClaimWindowOpenWithClock(cycle.info, clock)) return `${replaced}claims open`;
   const opensAt = new Date(Number(cycle.info.claimsOpenAt) * 1000).toISOString();
-  return `challenge window (opens ${opensAt})`;
+  return `${replaced}challenge window (opens ${opensAt})`;
 }
 
 export function printStatus(result: StatusResult): void {
   const decimals = result.tokenDecimals;
+  const unitSuffix = result.tokenSymbol ? ` ${result.tokenSymbol}` : '';
 
   process.stdout.write(`\n${heading(`SplitStream status - ${result.network}`)}\n`);
   process.stdout.write(`${label('rpc:')} ${result.rpcUrl}\n`);
   process.stdout.write(`${label('vault:')} ${result.vaultContractId}\n`);
-  process.stdout.write(`${label('token:')} ${result.tokenContractId}\n\n`);
+  process.stdout.write(
+    `${label('token:')} ${result.tokenContractId}${result.tokenSymbol ? ` (${result.tokenSymbol})` : ''}\n\n`,
+  );
 
   const reserveInvariant = result.reserveInvariant ?? checkReserveInvariant(result);
   const fmt = (value: bigint): string => formatTokenAmountWithSeparators(value, decimals);
@@ -347,16 +380,10 @@ export function printStatus(result: StatusResult): void {
     `${heading('Vault reserve')}\n${renderTable(
       ['metric', 'value'],
       [
-        ['token balance (on hand)', fmt(result.reserveBalance)],
-        ['credited to contributors', fmt(result.totalCredited)],
-        ['vesting liability', fmt(result.vestingReserved)],
-        ['available funds (sweepable)', fmt(result.availableFunds)],
-        [
-          'reserve check',
-          reserveInvariant.ok
-            ? 'ok (balance = credited + vesting + available)'
-            : 'INCONSISTENT - see warning below',
-        ],
+        ['token balance (on hand)', `${formatTokenAmountWithSeparators(result.reserveBalance, decimals)}${unitSuffix}`],
+        ['credited to contributors', `${formatTokenAmountWithSeparators(result.totalCredited, decimals)}${unitSuffix}`],
+        ['vesting liability', `${formatTokenAmountWithSeparators(result.vestingReserved, decimals)}${unitSuffix}`],
+        ['available funds (sweepable)', `${formatTokenAmountWithSeparators(result.availableFunds, decimals)}${unitSuffix}`],
         ['token decimals', String(decimals)],
       ],
     )}\n`,
@@ -398,7 +425,7 @@ export function printStatus(result: StatusResult): void {
         ['cycle', 'status', 'root', ...(result.contributor ? ['claimed'] : [])],
         result.cycles.map((cycle) => [
           String(cycle.cycleId),
-          cycleStatusText(cycle),
+          cycleStatusText(cycle, result.claimClock),
           shortRoot(cycle.info?.root ?? null),
           ...(result.contributor
             ? [cycle.hasClaimed === null ? '-' : cycle.hasClaimed ? 'yes' : 'no']
@@ -419,15 +446,15 @@ export function printStatus(result: StatusResult): void {
     const vestingText =
       vesting === null
         ? 'none'
-        : `${formatTokenAmount(vesting.total - vesting.claimed, decimals)} unvested of ` +
-          `${formatTokenAmount(vesting.total, decimals)} (starts at ledger ${vesting.startLedger}, ` +
+        : `${formatTokenAmount(vesting.total - vesting.claimed, decimals)}${unitSuffix} unvested of ` +
+          `${formatTokenAmount(vesting.total, decimals)}${unitSuffix} (starts at ledger ${vesting.startLedger}, ` +
           `${vesting.durationLedgers} ledgers)`;
 
     process.stdout.write(
       `${heading(`Contributor ${truncateAddress(result.contributor.address)}`)}\n${renderTable(
         ['metric', 'value'],
         [
-          ['claimable in vault', formatTokenAmountWithSeparators(result.contributor.balance, decimals)],
+          ['claimable in vault', `${formatTokenAmountWithSeparators(result.contributor.balance, decimals)}${unitSuffix}`],
           ['vesting', vestingText],
           [
             'pending claimable cycles',
@@ -458,10 +485,10 @@ export function printStatus(result: StatusResult): void {
         ['metric', 'value'],
         [
           ['manifest', result.manifest.source],
-          ['pool funded', formatTokenAmountWithSeparators(result.manifest.poolAmount, decimals)],
+          ['pool funded', `${formatTokenAmountWithSeparators(result.manifest.poolAmount, decimals)}${unitSuffix}`],
           ['contributors', String(result.manifest.contributorCount)],
           ['issues closed', String(result.manifest.totalIssuesClosed)],
-          ['dust', formatTokenAmountWithSeparators(result.manifest.dustRemainder, decimals)],
+          ['dust', `${formatTokenAmountWithSeparators(result.manifest.dustRemainder, decimals)}${unitSuffix}`],
         ],
       )}\n`,
     );
@@ -488,9 +515,11 @@ export function printStatus(result: StatusResult): void {
 
 /** JSON-safe projection of a status result. */
 export function serializeStatus(result: StatusResult): string {
+  const { claimClock, ...serializable } = result;
+  void claimClock;
   return JSON.stringify(
     {
-      ...result,
+      ...serializable,
       reserveBalance: result.reserveBalance.toString(),
       availableFunds: result.availableFunds.toString(),
       totalCredited: result.totalCredited.toString(),
@@ -506,7 +535,7 @@ export function serializeStatus(result: StatusResult): string {
       })(),
       manifestNotFoundSource: result.manifestNotFoundSource ?? null,
       cycles: result.cycles.map((cycle) => ({
-        cycleId: cycle.cycleId,
+        cycleId: cycleIdToJson(cycle.cycleId),
         hasClaimed: cycle.hasClaimed,
         info: cycle.info
           ? {
@@ -522,7 +551,7 @@ export function serializeStatus(result: StatusResult): string {
       manifest: result.manifest
         ? {
             source: result.manifest.source,
-            cycleId: result.manifest.cycleId,
+            cycleId: cycleIdToJson(result.manifest.cycleId),
             poolAmount: result.manifest.poolAmount.toString(),
             totalIssuesClosed: result.manifest.totalIssuesClosed,
             contributorCount: result.manifest.contributorCount,
@@ -532,6 +561,9 @@ export function serializeStatus(result: StatusResult): string {
       contributor: result.contributor
         ? {
             ...result.contributor,
+            claimedCycles: result.contributor.claimedCycles.map(cycleIdToJson),
+            pendingCycles: result.contributor.pendingCycles.map(cycleIdToJson),
+            challengeCycles: result.contributor.challengeCycles.map(cycleIdToJson),
             balance: result.contributor.balance.toString(),
             vesting: result.contributor.vesting
               ? {
@@ -566,18 +598,37 @@ export function registerStatusCommand(program: Command): void {
     .option('--network-passphrase <passphrase>', 'override SPLITSTREAM_NETWORK_PASSPHRASE')
     .option('--vault <id>', 'override SPLITSTREAM_VAULT_CONTRACT_ID')
     .option('--token <id>', 'override SPLITSTREAM_TOKEN_CONTRACT_ID')
-    .action(async (options: StatusFlags & Record<string, string | undefined>, command: Command) => {
+    .option('--skip-network-check', 'skip verifying SPLITSTREAM_NETWORK_PASSPHRASE against RPC getNetwork()')
+    .action(async (options: StatusFlags & Record<string, string | boolean | undefined>, command: Command) => {
       const globals = command.optsWithGlobals<{ config?: string; verbose?: boolean }>();
+      const rpcUrlOverride =
+        typeof options.rpcUrl === 'string'
+          ? options.rpcUrl
+          : typeof options['rpc-url'] === 'string'
+            ? options['rpc-url']
+            : undefined;
+      const passphraseOverride =
+        typeof options.networkPassphrase === 'string'
+          ? options.networkPassphrase
+          : typeof options['network-passphrase'] === 'string'
+            ? options['network-passphrase']
+            : undefined;
+      const vaultOverride = typeof options.vault === 'string' ? options.vault : undefined;
+      const tokenOverride = typeof options.token === 'string' ? options.token : undefined;
       const config = loadConfig({
-        verbose: globals.verbose === true,
+        verbose: globals.verbose === true || options.verbose === true,
         ...(globals.config ? { configPath: globals.config } : {}),
-        ...(options['rpc-url'] ? { rpcUrl: options['rpc-url'] } : {}),
-        ...(options['network-passphrase'] ? { networkPassphrase: options['network-passphrase'] } : {}),
-        ...(options.vault ? { vaultContractId: options.vault } : {}),
-        ...(options.token ? { tokenContractId: options.token } : {}),
+        ...(rpcUrlOverride ? { rpcUrl: rpcUrlOverride } : {}),
+        ...(passphraseOverride ? { networkPassphrase: passphraseOverride } : {}),
+        ...(vaultOverride ? { vaultContractId: vaultOverride } : {}),
+        ...(tokenOverride ? { tokenContractId: tokenOverride } : {}),
+        ...(options.skipNetworkCheck === true ? { skipNetworkCheck: true } : {}),
       });
       const chain = requireChainConfig(config);
-      const client = new SplitStreamClient(chain);
+      const client = new SplitStreamClient({
+        ...chain,
+        verifyNetwork: !config.skipNetworkCheck,
+      });
 
       const result = await collectStatus(client, options, {
         network: networkLabel(chain.networkPassphrase),

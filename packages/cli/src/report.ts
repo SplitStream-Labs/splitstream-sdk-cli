@@ -56,6 +56,42 @@ export interface ReportInput {
   readonly cycleInfo?: CycleInfo | null;
   /** Why {@link cycleInfo} is unavailable, when the read failed. */
   readonly cycleInfoError?: string;
+  /** Where the manifest was loaded from, for auditing. */
+  readonly manifestSource?: string;
+  /** When the manifest was generated; defaults to `manifest.generatedAt`. */
+  readonly manifestGeneratedAt?: string;
+}
+
+/** Machine-readable outcome of the root check. */
+export type RootStatusKind = 'match' | 'mismatch' | 'unposted' | 'unchecked' | 'error';
+
+/** Human-readable root check details, with a stable kind for summaries. */
+export interface RootStatus {
+  readonly kind: RootStatusKind;
+  readonly summary: string;
+  readonly warning: string | null;
+}
+
+/** Structured result of a report run, without parsing the generated markdown. */
+export interface ReportSummary {
+  readonly claimed: number;
+  readonly total: number;
+  readonly rootStatus: RootStatusKind;
+  readonly path: string | null;
+}
+
+/** Builds the summary from the structured entries, never from markdown. */
+export function summarizeReport(options: {
+  entries: readonly ReportEntry[];
+  rootStatus: RootStatusKind;
+  path: string | null;
+}): ReportSummary {
+  return {
+    claimed: options.entries.filter((entry) => entry.claimed).length,
+    total: options.entries.length,
+    rootStatus: options.rootStatus,
+    path: options.path,
+  };
 }
 
 const TRUNCATION_LEADING = 6;
@@ -66,6 +102,10 @@ function cell(value: string): string {
   return value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 }
 
+function normalizeHandle(value: string): string {
+  return value.trim().replace(/^@/, '').trim();
+}
+
 /** Renders the report as a markdown string. */
 export function generateReport(input: ReportInput): string {
   const { manifest } = input;
@@ -73,15 +113,19 @@ export function generateReport(input: ReportInput): string {
   const unit = input.tokenSymbol ?? 'tokens';
   const generatedAt = (input.generatedAt ?? new Date()).toISOString();
 
-  const sorted = [...input.entries].sort(
-    (a, b) => b.issuesClosed - a.issuesClosed || a.github.localeCompare(b.github),
-  );
+  const sorted = input.entries
+    .map((entry) => ({ ...entry, github: normalizeHandle(entry.github) }))
+    .sort(
+      (a, b) => b.issuesClosed - a.issuesClosed ||
+        a.github.localeCompare(b.github, 'en') || a.address.localeCompare(b.address, 'en'),
+    );
 
   const totalPaid = sorted.filter((entry) => entry.claimed).reduce((sum, entry) => sum + entry.amount, 0n);
   const totalAllocated = sorted.reduce((sum, entry) => sum + entry.amount, 0n);
   const claimedCount = sorted.filter((entry) => entry.claimed).length;
 
   const rootStatus = describeRootStatus(input);
+  const manifestGeneratedAt = input.manifestGeneratedAt ?? manifest.generatedAt;
 
   const lines: string[] = [];
 
@@ -93,6 +137,10 @@ export function generateReport(input: ReportInput): string {
   lines.push('');
   lines.push(`- **Network:** ${input.network}`);
   lines.push(`- **Vault contract:** \`${input.vaultContractId}\``);
+  lines.push(`- **Manifest generated:** ${manifestGeneratedAt === '' ? 'unknown' : manifestGeneratedAt}`);
+  if (input.manifestSource !== undefined && input.manifestSource !== '') {
+    lines.push(`- **Manifest source:** \`${input.manifestSource}\``);
+  }
   lines.push(`- **Pool funded:** ${formatTokenAmount(manifest.poolAmount, decimals)} ${unit}`);
   lines.push(`- **Contributors:** ${sorted.length}`);
   lines.push(`- **Issues closed:** ${manifest.totalIssuesClosed}`);
@@ -158,7 +206,7 @@ export function generateReport(input: ReportInput): string {
  */
 export function describeRootStatus(
   input: Pick<ReportInput, 'manifest' | 'cycleInfo' | 'cycleInfoError'>,
-): { summary: string; warning: string | null } {
+): RootStatus {
   // The manifest's published root is only a claim about its rows. Recompute it
   // from the rows so a hand-edited entry cannot hide behind an unchanged root.
   const tamper = describeRowsVersusRoot(input.manifest);
@@ -166,37 +214,49 @@ export function describeRootStatus(
 
   if (input.cycleInfoError !== undefined) {
     return {
+      kind: 'error',
       summary: 'not checked (the on-chain read failed)',
       warning: `the vault could not be read, so the root was not verified: ${input.cycleInfoError}`,
     };
   }
   if (input.cycleInfo === undefined) {
-    return { summary: 'not checked (no on-chain read requested)', warning: null };
+    return { kind: 'unchecked', summary: 'not checked (no on-chain read requested)', warning: null };
   }
   if (input.cycleInfo === null) {
     return {
+      kind: 'unposted',
       summary: 'MISMATCH - cycle has no posted root on-chain',
       warning:
         `cycle ${input.manifest.cycleId} has no root posted on-chain. The allocations below come from ` +
         'the manifest only and cannot be claimed until the root is relayed.',
     };
   }
+  const replacedNote = input.cycleInfo.replaced
+    ? ' The cycle root was challenged and replaced on-chain.'
+    : '';
   if (input.cycleInfo.root !== input.manifest.merkleRoot) {
     return {
-      summary: 'MISMATCH - manifest root differs from the on-chain root',
+      kind: 'mismatch',
+      summary:
+        'MISMATCH - manifest root differs from the on-chain root' +
+        (input.cycleInfo.replaced ? ' (root was replaced)' : ''),
       warning:
         `the on-chain root is \`${input.cycleInfo.root}\` but the manifest says ` +
         `\`${input.manifest.merkleRoot}\`. Claims built from this manifest would fail with InvalidProof. ` +
-        'Fetch the current manifest (the root may have been challenged and replaced) before relying on ' +
-        'this report.',
+        `Fetch the current manifest (the root may have been challenged and replaced) before relying on ` +
+        `this report.${replacedNote}`,
     };
   }
   const challenge = input.cycleInfo.claimsStarted
     ? 'root is final'
     : `challenge window closes ${new Date(Number(input.cycleInfo.claimsOpenAt) * 1000).toISOString()}`;
+  const replacedSuffix = input.cycleInfo.replaced ? ', root was challenged and replaced' : '';
   return {
-    summary: `matches the on-chain root (\`${input.cycleInfo.root}\`, ${challenge})`,
-    warning: null,
+    kind: 'match',
+    summary: `matches the on-chain root (\`${input.cycleInfo.root}\`, ${challenge}${replacedSuffix})`,
+    warning: input.cycleInfo.replaced
+      ? 'the cycle root was challenged and replaced on-chain; this manifest matches the replacement root.'
+      : null,
   };
 }
 
@@ -205,11 +265,12 @@ export function describeRootStatus(
  * root the manifest publishes. Returns `null` when they agree (or when the
  * manifest has no rows to hash, which has no meaningful root).
  */
-function describeRowsVersusRoot(manifest: Manifest): { summary: string; warning: string } | null {
+function describeRowsVersusRoot(manifest: Manifest): RootStatus | null {
   if (manifest.entries.length === 0) return null;
   const recomputed = computeManifestRoot(manifest);
   if (recomputed === manifest.merkleRoot) return null;
   return {
+    kind: 'mismatch',
     summary: 'MISMATCH - manifest rows do not hash to the manifest root',
     warning:
       `the rows in this manifest hash to \`${recomputed}\` but it publishes root ` +

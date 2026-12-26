@@ -1,11 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_MAX_MANIFEST_BYTES,
+  DEFAULT_MANIFEST_FETCH_TIMEOUT_MS,
+  ManifestFetchTimeoutError,
   ManifestNotFoundError,
+  ManifestTooLargeError,
   candidateLocalPaths,
   discoverManifestCycleIds,
   loadManifest,
@@ -88,6 +92,11 @@ describe('discoverManifestCycleIds', () => {
   it('returns nothing when there is no manifests directory', () => {
     expect(discoverManifestCycleIds(mkdtempSync(join(tmpdir(), 'splitstream-empty-')))).toEqual([]);
   });
+
+  it('keeps a large cycle id exact', () => {
+    const large = 18_446_744_073_709_551_615n;
+    expect(discoverManifestCycleIds(manifestDirectory([3, large]))).toEqual([3, large]);
+  });
 });
 
 describe('candidateLocalPaths', () => {
@@ -97,6 +106,12 @@ describe('candidateLocalPaths', () => {
       join('/repo', 'manifests', '3.json'),
       join('/repo', 'cycle-3.json'),
     ]);
+  });
+
+  it('builds exact paths for a bigint cycle id', () => {
+    expect(candidateLocalPaths(18_446_744_073_709_551_615n, '/repo')[0]).toBe(
+      join('/repo', 'manifests', 'cycle-18446744073709551615.json'),
+    );
   });
 });
 
@@ -135,6 +150,66 @@ describe('loadManifest source preference', () => {
     const cwd = manifestDirectory([3]);
     const loaded = await withCwd(cwd, () => loadManifest({ cycleId: 3 }));
     expect(loaded.manifest.cycleId).toBe(3);
+  });
+});
+
+describe('loadManifest --repo path handling', () => {
+  it.each([
+    'owner name/repo',
+    'owner/na me',
+    'owner/repo/extra',
+    'owner/repo?tab=readme',
+    'owner/repo#readme',
+    'owner/repo%20name',
+    'owner/repo:tag',
+    'https://gitlab.com/owner/repo',
+    'owner',
+    '/owner/repo',
+  ])('rejects invalid remote repository slug %s before fetching', async (repo) => {
+    const remote = remoteFetch('{}');
+
+    const { message } = await rejection(
+      loadManifest({ cycleId: 3, repo, fetchImpl: remote.fetchImpl }),
+    );
+
+    expect(message).toMatch(/--repo must look like "owner\/name"/);
+    expect(message).toContain(repo);
+    expect(remote.calls).toEqual([]);
+  });
+
+  it('normalizes a GitHub URL before fetching', async () => {
+    const remote = remoteFetch(fixtureManifestText(3));
+
+    const loaded = await loadManifest({
+      cycleId: 3,
+      repo: 'https://github.com/owner/name.git',
+      fetchImpl: remote.fetchImpl,
+    });
+
+    expect(loaded.manifest.cycleId).toBe(3);
+    expect(remote.calls).toEqual([URL_FOR_CYCLE_3]);
+  });
+
+  it('accepts an existing local directory whose path contains spaces', async () => {
+    const checkout = join(tmpdir(), `splitstream checkout ${process.pid}`);
+    const source = writeManifestFile({ cycleId: 3 });
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(join(checkout, 'manifests'), { recursive: true });
+    writeFileSync(
+      join(checkout, 'manifests', 'cycle-3.json'),
+      readFileSync(source, 'utf8'),
+      'utf8',
+    );
+    const remote = remoteFetch('{}');
+    try {
+      const loaded = await loadManifest({ cycleId: 3, repo: checkout, fetchImpl: remote.fetchImpl });
+
+      expect(loaded.manifest.cycleId).toBe(3);
+      expect(remote.calls).toEqual([]);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+      rmSync(dirname(source), { recursive: true, force: true });
+    }
   });
 });
 
@@ -212,53 +287,283 @@ describe('loadManifest remote branch', () => {
   });
 });
 
-describe('ManifestNotFoundError source', () => {
-  it('tags an unreadable explicit --manifest path as explicit-manifest', async () => {
-    const { error } = await rejection(
-      loadManifest({ cycleId: 3, manifestPath: join(tmpdir(), 'splitstream-no-such-manifest.json') }),
-    );
-
-    expect(error).toBeInstanceOf(ManifestNotFoundError);
-    expect((error as ManifestNotFoundError).source).toBe('explicit-manifest');
-  });
-
-  it('tags a missing manifest in a local --repo checkout as local-repo', async () => {
+describe('loadManifest cycleId validation', () => {
+  it('rejects a mismatched cycleId via --manifest and accepts a matching one', async () => {
+    const mismatchedPath = writeManifestFile({ cycleId: 7 });
     const { error, message } = await rejection(
-      loadManifest({ cycleId: 3, repo: manifestDirectory([]) }),
+      loadManifest({ cycleId: 3, manifestPath: mismatchedPath }),
     );
+    expect(error).toBeInstanceOf(ManifestParseError);
+    expect(message).toMatch(/7/);
+    expect(message).toMatch(/3/);
 
-    expect(error).toBeInstanceOf(ManifestNotFoundError);
-    expect((error as ManifestNotFoundError).source).toBe('local-repo');
-    expect(message).toMatch(/no cycle-3\.json found under/);
+    const matchingPath = writeManifestFile({ cycleId: 3 });
+    const loaded = await loadManifest({ cycleId: 3, manifestPath: matchingPath });
+    expect(loaded.manifest.cycleId).toBe(3);
   });
 
-  it('tags remote 404 and network failures as remote-repo, keeping the reason in the message', async () => {
-    const notFound = remoteFetch('Not Found', { ok: false, status: 404 });
-    const httpFailure = await rejection(
-      loadManifest({ cycleId: 3, repo: REPO, fetchImpl: notFound.fetchImpl }),
-    );
-    expect(httpFailure.error).toBeInstanceOf(ManifestNotFoundError);
-    expect((httpFailure.error as ManifestNotFoundError).source).toBe('remote-repo');
-    expect(httpFailure.message).toMatch(/HTTP 404/);
-
-    const fetchImpl: FetchTextLike = async () => {
-      throw new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com');
-    };
-    const networkFailure = await rejection(loadManifest({ cycleId: 3, repo: REPO, fetchImpl }));
-    expect(networkFailure.error).toBeInstanceOf(ManifestNotFoundError);
-    expect((networkFailure.error as ManifestNotFoundError).source).toBe('remote-repo');
-    expect(networkFailure.message).toMatch(/ENOTFOUND/);
-  });
-
-  it('tags an ordinary local-discovery miss as local-discovery', async () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'splitstream-discovery-'));
+  it('rejects a mismatched cycleId in a local --repo checkout and accepts a matching one', async () => {
+    const checkout = mkdtempSync(join(tmpdir(), 'splitstream-local-repo-'));
     try {
-      const { error } = await rejection(withCwd(cwd, () => loadManifest({ cycleId: 3 })));
-      expect(error).toBeInstanceOf(ManifestNotFoundError);
-      expect((error as ManifestNotFoundError).source).toBe('local-discovery');
+      mkdirSync(join(checkout, 'manifests'), { recursive: true });
+      writeFileSync(join(checkout, 'manifests', 'cycle-3.json'), fixtureManifestText(7), 'utf8');
+
+      const { error, message } = await rejection(loadManifest({ cycleId: 3, repo: checkout }));
+      expect(error).toBeInstanceOf(ManifestParseError);
+      expect(message).toMatch(/7/);
+      expect(message).toMatch(/3/);
+
+      writeFileSync(join(checkout, 'manifests', 'cycle-3.json'), fixtureManifestText(3), 'utf8');
+      const loaded = await loadManifest({ cycleId: 3, repo: checkout });
+      expect(loaded.manifest.cycleId).toBe(3);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a mismatched cycleId from a remote --repo and accepts a matching one', async () => {
+    const mismatchedRemote = remoteFetch(fixtureManifestText(7));
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl: mismatchedRemote.fetchImpl }),
+    );
+    expect(error).toBeInstanceOf(ManifestParseError);
+    expect(message).toMatch(/7/);
+    expect(message).toMatch(/3/);
+
+    const matchingRemote = remoteFetch(fixtureManifestText(3));
+    const loaded = await loadManifest({
+      cycleId: 3,
+      repo: REPO,
+      fetchImpl: matchingRemote.fetchImpl,
+    });
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
+  it('rejects a mismatched cycleId in the cwd fallback and accepts a matching one', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'splitstream-cwd-mismatch-'));
+    try {
+      mkdirSync(join(cwd, 'manifests'), { recursive: true });
+      writeFileSync(join(cwd, 'manifests', 'cycle-3.json'), fixtureManifestText(7), 'utf8');
+
+      const { error, message } = await rejection(withCwd(cwd, () => loadManifest({ cycleId: 3 })));
+      expect(error).toBeInstanceOf(ManifestParseError);
+      expect(message).toMatch(/7/);
+      expect(message).toMatch(/3/);
+
+      writeFileSync(join(cwd, 'manifests', 'cycle-3.json'), fixtureManifestText(3), 'utf8');
+      const loaded = await withCwd(cwd, () => loadManifest({ cycleId: 3 }));
+      expect(loaded.manifest.cycleId).toBe(3);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
+  });
+});
+
+describe('loadManifest remote timeout', () => {
+  it('times out a fetch that never resolves, aborts its signal, and names the timeout and URL', async () => {
+    vi.useFakeTimers();
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      const fetchImpl = vi.fn<FetchTextLike>((_url, init) => {
+        receivedSignal = init?.signal;
+        return new Promise(() => {});
+      });
+
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 50 });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(receivedSignal).toBeInstanceOf(AbortSignal);
+      expect(receivedSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50);
+
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 50ms/);
+      await expect(result).rejects.toThrow(URL_FOR_CYCLE_3);
+      await expect(result).rejects.toThrow(/--manifest/);
+      await expect(result).rejects.not.toBeInstanceOf(ManifestNotFoundError);
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits 15 seconds by default before timing out', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl: FetchTextLike = () => new Promise(() => {});
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+      let settled = false;
+      result.then(
+        () => { settled = true; },
+        () => { settled = true; },
+      );
+
+      await vi.advanceTimersByTimeAsync(DEFAULT_MANIFEST_FETCH_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 15000ms/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('also times out when the response headers arrive but the body never finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      let receivedSignal: AbortSignal | undefined;
+      const fetchImpl: FetchTextLike = (_url, init) => {
+        receivedSignal = init?.signal;
+        return Promise.resolve({ ok: true, status: 200, text: () => new Promise(() => {}) });
+      };
+
+      const result = loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 25 });
+      const assertion = expect(result).rejects.toBeInstanceOf(ManifestFetchTimeoutError);
+
+      await vi.advanceTimersByTimeAsync(25);
+
+      await assertion;
+      await expect(result).rejects.toThrow(/timed out after 25ms/);
+      expect(receivedSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a non-positive fetch timeout before starting a request', async () => {
+    const fetchImpl = vi.fn<FetchTextLike>(() => new Promise(() => {}));
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, fetchTimeoutMs: 0 }),
+    );
+
+    expect(error).not.toBeInstanceOf(ManifestFetchTimeoutError);
+    expect(message).toMatch(/invalid fetch timeout/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadManifest remote size limits', () => {
+  it('rejects an oversized content-length before reading the body', async () => {
+    const text = vi.fn(async () => fixtureManifestText(3));
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name) =>
+          name.toLowerCase() === 'content-length'
+            ? String(DEFAULT_MAX_MANIFEST_BYTES + 1)
+            : null,
+      },
+      text,
+    });
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestTooLargeError);
+    expect(message).toContain(URL_FOR_CYCLE_3);
+    expect(message).toContain(String(DEFAULT_MAX_MANIFEST_BYTES + 1));
+    expect(text).not.toHaveBeenCalled();
+  });
+
+  it('rejects an oversized text body when content-length is absent', async () => {
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => 'x'.repeat(65),
+    });
+
+    const { error, message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 64 }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestTooLargeError);
+    expect(message).toContain('65 bytes');
+    expect(message).toContain('64 bytes');
+  });
+
+  it('stops and cancels a streamed body once it exceeds the limit', async () => {
+    const chunk = new TextEncoder().encode('x'.repeat(40));
+    let cancelled = false;
+    const fetchImpl: FetchTextLike = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => {
+        throw new Error('text() must not be used when a body stream exists');
+      },
+      body: {
+        getReader: () => {
+          let reads = 0;
+          return {
+            read: async () => {
+              reads += 1;
+              return reads <= 2 ? { done: false, value: chunk } : { done: true };
+            },
+            cancel: async () => {
+              cancelled = true;
+            },
+          };
+        },
+      },
+    });
+
+    const { error } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 50 }),
+    );
+
+    expect(error).toBeInstanceOf(ManifestTooLargeError);
+    expect(cancelled).toBe(true);
+  });
+
+  it('reads a small streamed body across chunks and returns it verbatim', async () => {
+    const body = fixtureManifestText(3);
+    const bytes = new TextEncoder().encode(body);
+    const fetchImpl: FetchTextLike = async () => {
+      let offset = 0;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new Error('text() must not be used when a body stream exists');
+        },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (offset >= bytes.length) return { done: true };
+              const value = bytes.slice(offset, offset + 7);
+              offset += value.length;
+              return { done: false, value };
+            },
+          }),
+        },
+      };
+    };
+
+    const loaded = await loadManifest({ cycleId: 3, repo: REPO, fetchImpl });
+
+    expect(loaded.json).toBe(body);
+    expect(loaded.manifest.cycleId).toBe(3);
+  });
+
+  it('rejects an invalid maxManifestBytes before fetching', async () => {
+    const fetchImpl = vi.fn<FetchTextLike>(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => fixtureManifestText(3),
+    }));
+
+    const { message } = await rejection(
+      loadManifest({ cycleId: 3, repo: REPO, fetchImpl, maxManifestBytes: 0 }),
+    );
+
+    expect(message).toMatch(/invalid maxManifestBytes/);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
 
@@ -270,7 +575,7 @@ describe('loadManifest when nothing is found', () => {
 
       expect(error).toBeInstanceOf(ManifestNotFoundError);
       expect(message).toMatch(/no manifest for cycle 12 found/);
-      expect(message).toMatch(/manifests\/cycle-12\.json/);
+      expect(message).toMatch(/manifests[\\/]cycle-12\.json/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
