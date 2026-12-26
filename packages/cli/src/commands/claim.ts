@@ -172,6 +172,7 @@ export async function resolveClaimant(options: {
   walletKind?: WalletKind;
   dryRun?: boolean;
   networkPassphrase: string;
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
   derivationPath?: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
@@ -188,7 +189,9 @@ export async function resolveClaimant(options: {
     return signer.getPublicKey();
   }
 
-  return readLedgerPublicKey(options.derivationPath ?? DEFAULT_LEDGER_PATH);
+  return (options.readLedgerPublicKey ?? readLedgerPublicKey)(
+    options.derivationPath ?? DEFAULT_LEDGER_PATH,
+  );
 }
 
 type Log = (text: string) => void;
@@ -226,6 +229,12 @@ export interface ClaimDependencies {
    * without dialing Soroban RPC. Production callers leave this unset.
    */
   client?: SplitStreamClient;
+  /** Test seam for wallet selection. */
+  promptWalletKind?: typeof promptWalletKind;
+  /** Test seam for reading the hardware wallet address. */
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
+  /** Test seam for constructing the signing wallet. */
+  resolveSigner?: typeof resolveSigner;
 }
 
 export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}): Promise<void> {
@@ -295,6 +304,10 @@ async function executeClaim(
   const devSecretKey = loadDevSecretKey();
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
+  const selectWallet = deps.promptWalletKind ?? promptWalletKind;
+  const walletKind =
+    requestedWallet ??
+    (json || flags.dryRun === true ? 'local' : await selectWallet(chain.networkPassphrase));
   const derivationPath = parseClaimDerivationPath(flags.derivationPath);
 
   const loaded = await loadManifest({
@@ -308,9 +321,10 @@ async function executeClaim(
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
-    ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    walletKind,
     dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
+    ...(deps.readLedgerPublicKey ? { readLedgerPublicKey: deps.readLedgerPublicKey } : {}),
     derivationPath,
   });
 
@@ -353,6 +367,7 @@ async function executeClaim(
     onChainTotalMatches: manifestTotal === cycleInfo.totalAmount,
     cycleInfo,
     manifestSource: loaded.source,
+    walletKind,
   };
 
   // Cheap early exit: if the cycle is already claimed, stop before signing.
@@ -476,9 +491,6 @@ async function executeClaim(
     );
   }
 
-  const walletKind =
-    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
-  plan.walletKind = walletKind;
   log(note(`Signing method: ${walletKind}\n`));
   if (flags.dryRun === true) {
     log(note('\nDry run complete; no wallet or transaction was touched.\n'));
@@ -496,14 +508,15 @@ async function executeClaim(
     return;
   }
 
-  const claimSigner = await resolveSigner({
+  const signerResolver = deps.resolveSigner ?? resolveSigner;
+  const claimSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const claimTx = await client.buildClaimTx(plan.contributor, plan.cycleId, plan.amount, plan.proof);
@@ -530,6 +543,7 @@ async function executeClaim(
     (await confirm(
       'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
       true,
+      '--no-withdraw',
     ));
   if (!wantsWithdraw) {
     log(
@@ -539,14 +553,14 @@ async function executeClaim(
     return;
   }
 
-  const withdrawSigner = await resolveSigner({
+  const withdrawSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const withdrawTx = await client.buildWithdrawTx(plan.contributor);

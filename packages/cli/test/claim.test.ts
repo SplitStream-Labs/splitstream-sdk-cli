@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ADDRESS_A,
+  ADDRESS_B,
   ADDRESS_STRANGER,
   SECRET_A,
   TOKEN_ID,
@@ -133,6 +134,20 @@ describe('resolveClaimant', () => {
         networkPassphrase: Networks.TESTNET,
       }),
     ).resolves.toBe(ADDRESS_A);
+  });
+
+  it('uses the hardware address instead of a stale dev key', async () => {
+    const readLedger = vi.fn(async () => ADDRESS_STRANGER);
+
+    await expect(
+      resolveClaimant({
+        devSecretKey: SECRET_A,
+        walletKind: 'hardware',
+        networkPassphrase: Networks.TESTNET,
+        readLedgerPublicKey: readLedger,
+      }),
+    ).resolves.toBe(ADDRESS_STRANGER);
+    expect(readLedger).toHaveBeenCalledOnce();
   });
 });
 
@@ -493,6 +508,42 @@ describe('runClaim', () => {
 
     expect(submitted).toHaveLength(0);
     expect(output()).toContain('aborted before signing');
+  });
+
+  it('prompts for hardware before resolving the claimant with a stale dev key', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, submitted } = fakeClient({ contributor: ADDRESS_B });
+    const promptWallet = vi.fn(async () => 'hardware' as const);
+    const readLedger = vi.fn(async () => ADDRESS_B);
+    const signer = {
+      kind: 'hardware' as const,
+      label: 'Hardware',
+      getPublicKey: async () => ADDRESS_B,
+      sign: async () => 'signed',
+    };
+    const signerResolver = vi.fn(async () => signer);
+
+    await runClaim(
+      baseFlags(manifest, { wallet: undefined, withdraw: false }),
+      {
+        client,
+        confirm: async () => true,
+        promptWalletKind: promptWallet,
+        readLedgerPublicKey: readLedger,
+        resolveSigner: signerResolver as never,
+      },
+    );
+
+    expect(promptWallet).toHaveBeenCalledOnce();
+    expect(readLedger).toHaveBeenCalledOnce();
+    expect(signerResolver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'hardware',
+        expectedAddress: ADDRESS_B,
+      }),
+    );
+    expect(submitted).toHaveLength(1);
   });
 });
 
