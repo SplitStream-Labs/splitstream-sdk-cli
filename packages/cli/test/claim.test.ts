@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ADDRESS_A,
+  ADDRESS_B,
   ADDRESS_STRANGER,
   SECRET_A,
   TOKEN_ID,
@@ -134,6 +135,20 @@ describe('resolveClaimant', () => {
       }),
     ).resolves.toBe(ADDRESS_A);
   });
+
+  it('uses the hardware address instead of a stale dev key', async () => {
+    const readLedger = vi.fn(async () => ADDRESS_STRANGER);
+
+    await expect(
+      resolveClaimant({
+        devSecretKey: SECRET_A,
+        walletKind: 'hardware',
+        networkPassphrase: Networks.TESTNET,
+        readLedgerPublicKey: readLedger,
+      }),
+    ).resolves.toBe(ADDRESS_STRANGER);
+    expect(readLedger).toHaveBeenCalledOnce();
+  });
 });
 
 describe('runClaim', () => {
@@ -160,20 +175,18 @@ describe('runClaim', () => {
     expect(printed).not.toContain('Run `splitstream claim --cycle');
   });
 
-  it('keeps a bigint cycle id exact through the claim flow', async () => {
+  it('rejects a cycle id beyond Number.MAX_SAFE_INTEGER', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const large = 18_446_744_073_709_551_615n;
     const manifest = writeManifestFile({ cycleId: large });
-    const { client, built } = fakeClient();
-    const output = captureStdout();
+    const { client } = fakeClient();
 
-    await runClaim(baseFlags(manifest, { cycle: large.toString(), withdraw: false }), {
-      client,
-      confirm: async () => true,
-    });
-
-    expect(built).toEqual(['credit_claim']);
-    expect(output()).toContain(`Claim cycle ${large}`);
+    await expect(
+      runClaim(baseFlags(manifest, { cycle: large.toString(), withdraw: false }), {
+        client,
+        confirm: async () => true,
+      }),
+    ).rejects.toThrow('--cycle must be a non-negative integer');
   });
 
   it('runs withdraw as a second, separately signed transaction when asked', async () => {
@@ -463,6 +476,21 @@ describe('runClaim', () => {
     ).rejects.toThrow(/--cycle <id> is required/);
   });
 
+  it('rejects --cycle values parseInt would have silently truncated', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+
+    for (const bad of ['3abc', '1.9', '+7', '7.0', '-1']) {
+      const { client, built, submitted } = fakeClient();
+      await expect(
+        runClaim(baseFlags(manifest, { cycle: bad }), { client, confirm: async () => true }),
+        `--cycle ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--cycle must be a non-negative integer/);
+      expect(built).toEqual([]);
+      expect(submitted).toEqual([]);
+    }
+  });
+
   it('rejects an unknown wallet kind', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const manifest = writeManifestFile({ cycleId: 7 });
@@ -493,6 +521,42 @@ describe('runClaim', () => {
 
     expect(submitted).toHaveLength(0);
     expect(output()).toContain('aborted before signing');
+  });
+
+  it('prompts for hardware before resolving the claimant with a stale dev key', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+    const { client, submitted } = fakeClient({ contributor: ADDRESS_B });
+    const promptWallet = vi.fn(async () => 'hardware' as const);
+    const readLedger = vi.fn(async () => ADDRESS_B);
+    const signer = {
+      kind: 'hardware' as const,
+      label: 'Hardware',
+      getPublicKey: async () => ADDRESS_B,
+      sign: async () => 'signed',
+    };
+    const signerResolver = vi.fn(async () => signer);
+
+    await runClaim(
+      baseFlags(manifest, { wallet: undefined, withdraw: false }),
+      {
+        client,
+        confirm: async () => true,
+        promptWalletKind: promptWallet,
+        readLedgerPublicKey: readLedger,
+        resolveSigner: signerResolver as never,
+      },
+    );
+
+    expect(promptWallet).toHaveBeenCalledOnce();
+    expect(readLedger).toHaveBeenCalledOnce();
+    expect(signerResolver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'hardware',
+        expectedAddress: ADDRESS_B,
+      }),
+    );
+    expect(submitted).toHaveLength(1);
   });
 });
 

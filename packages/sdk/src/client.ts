@@ -488,6 +488,34 @@ export class SplitStreamClient {
     return retval;
   }
 
+  /**
+   * Latest ledger close time from Soroban RPC, in Unix seconds.
+   *
+   * Claim-window checks should use this instead of the local clock when it is
+   * available, because the contract compares against ledger time.
+   */
+  async getLedgerCloseTimeSeconds(): Promise<bigint> {
+    let latest: rpc.Api.GetLatestLedgerResponse;
+    try {
+      latest = await this.server.getLatestLedger();
+    } catch (error) {
+      throw toSplitStreamError(error, `reading latest ledger close time from ${this.rpcUrl}`);
+    }
+    const raw = latest?.closeTime;
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    const seconds = /^\d+$/.test(text)
+      ? Number.parseInt(text, 10)
+      : text === ''
+        ? Number.NaN
+        : Math.floor(Date.parse(text) / 1000);
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      throw new SplitStreamError(
+        `latest ledger close time is missing or invalid: ${String(raw ?? '')}`,
+      );
+    }
+    return BigInt(seconds);
+  }
+
   /** Claimable balance for `contributor`, in the token's base units. */
   async getBalance(contributor: string): Promise<bigint> {
     this.assertAddress(contributor, 'contributor');

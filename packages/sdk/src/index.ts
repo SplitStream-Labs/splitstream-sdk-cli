@@ -24,6 +24,7 @@ export {
 // --- domain types and parsers ----------------------------------------------
 export {
   CLAIM_CHALLENGE_WINDOW_SECS,
+  CLAIM_CLOCK_SKEW_TOLERANCE_SECS,
   ManifestParseError,
   U64_MAX,
   findManifestEntry,

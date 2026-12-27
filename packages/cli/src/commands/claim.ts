@@ -2,7 +2,6 @@ import {
   SplitStreamClient,
   buildClaimProof,
   formatTokenAmount,
-  isClaimWindowOpen,
   truncateAddress,
   type CycleId,
   type CycleInfo,
@@ -18,9 +17,15 @@ import {
   requireChainConfig,
   type ChainConfig,
 } from '../config.js';
+import {
+  isClaimWindowOpenWithClock,
+  resolveClaimWindowClock,
+  type ClaimWindowClock,
+} from '../claimClock.js';
 import { cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
 import { loadManifest } from '../manifest.js';
 import { heading, note, renderTable, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 import { promptConfirm, promptWalletKind } from '../prompt.js';
 import {
   DEFAULT_LEDGER_PATH,
@@ -140,7 +145,8 @@ function parseCycleId(value: string | undefined): CycleId {
   if (value === undefined) {
     throw new Error('--cycle <id> is required; there is no way to guess which cycle to claim');
   }
-  return parseCycleIdArg(value);
+  const parsed = parseStrictIntFlag(value, { flag: '--cycle', min: 0 });
+  return parseCycleIdArg(String(parsed), '--cycle');
 }
 
 function parseWalletKind(value: string | undefined): WalletKind | undefined {
@@ -168,6 +174,7 @@ export async function resolveClaimant(options: {
   walletKind?: WalletKind;
   dryRun?: boolean;
   networkPassphrase: string;
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
   derivationPath?: string;
 }): Promise<string> {
   if (options.explicit) return options.explicit;
@@ -184,7 +191,9 @@ export async function resolveClaimant(options: {
     return signer.getPublicKey();
   }
 
-  return readLedgerPublicKey(options.derivationPath ?? DEFAULT_LEDGER_PATH);
+  return (options.readLedgerPublicKey ?? readLedgerPublicKey)(
+    options.derivationPath ?? DEFAULT_LEDGER_PATH,
+  );
 }
 
 type Log = (text: string) => void;
@@ -201,9 +210,9 @@ async function submitTransaction(
   return result.hash;
 }
 
-function claimsOpenText(info: CycleInfo): string {
+function claimsOpenText(info: CycleInfo, clock: ClaimWindowClock): string {
   if (info.claimsStarted) return 'yes (a claim has already started) — root is final';
-  if (isClaimWindowOpen(info)) return 'yes';
+  if (isClaimWindowOpenWithClock(info, clock)) return 'yes';
   return `no — challenge window ends ${new Date(Number(info.claimsOpenAt) * 1000).toISOString()}`;
 }
 
@@ -222,6 +231,12 @@ export interface ClaimDependencies {
    * without dialing Soroban RPC. Production callers leave this unset.
    */
   client?: SplitStreamClient;
+  /** Test seam for wallet selection. */
+  promptWalletKind?: typeof promptWalletKind;
+  /** Test seam for reading the hardware wallet address. */
+  readLedgerPublicKey?: typeof readLedgerPublicKey;
+  /** Test seam for constructing the signing wallet. */
+  resolveSigner?: typeof resolveSigner;
 }
 
 export async function runClaim(flags: ClaimFlags, deps: ClaimDependencies = {}): Promise<void> {
@@ -291,6 +306,10 @@ async function executeClaim(
   const devSecretKey = loadDevSecretKey();
   const cycleId = parseCycleId(flags.cycle);
   const requestedWallet = parseWalletKind(flags.wallet);
+  const selectWallet = deps.promptWalletKind ?? promptWalletKind;
+  const walletKind =
+    requestedWallet ??
+    (json || flags.dryRun === true ? 'local' : await selectWallet(chain.networkPassphrase));
   const derivationPath = parseClaimDerivationPath(flags.derivationPath);
 
   const loaded = await loadManifest({
@@ -304,9 +323,10 @@ async function executeClaim(
   const claimant = await resolveClaimant({
     ...(flags.contributor ? { explicit: flags.contributor } : {}),
     ...(devSecretKey ? { devSecretKey } : {}),
-    ...(requestedWallet ? { walletKind: requestedWallet } : {}),
+    walletKind,
     dryRun: flags.dryRun === true,
     networkPassphrase: chain.networkPassphrase,
+    ...(deps.readLedgerPublicKey ? { readLedgerPublicKey: deps.readLedgerPublicKey } : {}),
     derivationPath,
   });
 
@@ -329,6 +349,7 @@ async function executeClaim(
     );
   }
 
+  const claimClock = await resolveClaimWindowClock(client);
   const manifestTotal = loaded.manifest.entries.reduce((sum, entry) => sum + entry.amount, 0n);
   const plan: ClaimPlan = {
     chain,
@@ -348,6 +369,7 @@ async function executeClaim(
     onChainTotalMatches: manifestTotal === cycleInfo.totalAmount,
     cycleInfo,
     manifestSource: loaded.source,
+    walletKind,
   };
 
   // Cheap early exit: if the cycle is already claimed, stop before signing.
@@ -377,7 +399,7 @@ async function executeClaim(
     rootMatches: plan.rootMatches,
     onChainRoot: plan.onChainRoot,
     onChainRootMatches: plan.onChainRootMatches,
-    claimsOpen: isClaimWindowOpen(plan.cycleInfo),
+    claimsOpen: isClaimWindowOpenWithClock(plan.cycleInfo, claimClock),
     claimsOpenAt: new Date(Number(plan.cycleInfo.claimsOpenAt) * 1000).toISOString(),
   };
 
@@ -399,7 +421,7 @@ async function executeClaim(
         ['manifest total', `${formatTokenAmount(plan.manifestTotal, plan.tokenDecimals)} tokens`],
         ['on-chain total', `${formatTokenAmount(plan.onChainTotal, plan.tokenDecimals)} tokens`],
         ['total check', plan.onChainTotalMatches ? 'matches' : 'MISMATCH'],
-        ['claims open', claimsOpenText(plan.cycleInfo)],
+        ['claims open', claimsOpenText(plan.cycleInfo, claimClock)],
       ],
     )}\n`,
   );
@@ -457,23 +479,20 @@ async function executeClaim(
 
   // A posted root sits in a 24-hour challenge window before claims open. The
   // contract is the authority, but refusing here avoids a guaranteed failure.
-  if (!isClaimWindowOpen(plan.cycleInfo) && flags.force !== true) {
+  if (!isClaimWindowOpenWithClock(plan.cycleInfo, claimClock) && flags.force !== true) {
     throw new ClaimRefusal(
       'CHALLENGE_WINDOW_OPEN',
       `cycle ${plan.cycleId} is still in its 24-hour challenge window; claims open at ` +
-        `${claimsOpenText(plan.cycleInfo)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
+        `${claimsOpenText(plan.cycleInfo, claimClock)}. The contract would reject this claim with ClaimsNotYetOpen. ` +
         'Wait for the window to elapse, or pass --force to submit anyway.',
     );
   }
-  if (!isClaimWindowOpen(plan.cycleInfo)) {
+  if (!isClaimWindowOpenWithClock(plan.cycleInfo, claimClock)) {
     log(
       warn('challenge window is still open; submitting because --force was passed.\n'),
     );
   }
 
-  const walletKind =
-    requestedWallet ?? (json ? 'local' : await promptWalletKind(chain.networkPassphrase));
-  plan.walletKind = walletKind;
   log(note(`Signing method: ${walletKind}\n`));
   if (flags.dryRun === true) {
     log(note('\nDry run complete; no wallet or transaction was touched.\n'));
@@ -491,14 +510,15 @@ async function executeClaim(
     return;
   }
 
-  const claimSigner = await resolveSigner({
+  const signerResolver = deps.resolveSigner ?? resolveSigner;
+  const claimSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const claimTx = await client.buildClaimTx(plan.contributor, plan.cycleId, plan.amount, plan.proof);
@@ -525,6 +545,7 @@ async function executeClaim(
     (await confirm(
       'credit_claim only credits the vault balance. Also sign and submit withdraw now? (separate transaction)',
       true,
+      '--no-withdraw',
     ));
   if (!wantsWithdraw) {
     log(
@@ -534,14 +555,14 @@ async function executeClaim(
     return;
   }
 
-  const withdrawSigner = await resolveSigner({
+  const withdrawSigner = await signerResolver({
     kind: walletKind,
     expectedAddress: plan.contributor,
     ...(devSecretKey ? { devSecretKey } : {}),
     networkPassphrase: chain.networkPassphrase,
     derivationPath,
     select: () =>
-      json ? Promise.resolve('local' as const) : promptWalletKind(chain.networkPassphrase),
+      json ? Promise.resolve('local' as const) : selectWallet(chain.networkPassphrase),
   });
 
   const withdrawTx = await client.buildWithdrawTx(plan.contributor);

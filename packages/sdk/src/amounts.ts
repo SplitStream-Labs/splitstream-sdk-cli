@@ -1,3 +1,5 @@
+import { SplitStreamError } from './errors.js';
+
 /**
  * Token amount formatting.
  *
@@ -70,10 +72,25 @@ export function formatTokenAmountWithSeparators(value: bigint, decimals: number)
   return negative ? `-${text}` : text;
 }
 
-/** Shortens an address for table output: `GABCDE…WXYZ`. */
+/**
+ * Shortens an address for table output: `GABCDE…WXYZ`.
+ *
+ * @throws {SplitStreamError} when `leading` or `trailing` is not a non-negative integer
+ */
 export function truncateAddress(address: string, leading = 6, trailing = 6): string {
+  if (!Number.isInteger(leading) || leading < 0) {
+    throw new SplitStreamError(
+      `truncateAddress leading must be a non-negative integer, received ${String(leading)}`,
+    );
+  }
+  if (!Number.isInteger(trailing) || trailing < 0) {
+    throw new SplitStreamError(
+      `truncateAddress trailing must be a non-negative integer, received ${String(trailing)}`,
+    );
+  }
   if (address.length <= leading + trailing + 1) return address;
-  return `${address.slice(0, leading)}\u2026${address.slice(-trailing)}`;
+  const suffix = trailing === 0 ? '' : address.slice(-trailing);
+  return `${address.slice(0, leading)}\u2026${suffix}`;
 }
 
 /**
