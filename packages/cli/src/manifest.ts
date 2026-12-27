@@ -201,10 +201,6 @@ function displayPath(path: string): string {
   return path.replace(/\\/g, '/');
 }
 
-function validRemoteRepoSlug(repo: string): boolean {
-  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo);
-}
-
 function localRepoManifest(repo: string, cycleId: CycleId): LoadedManifest | null {
   for (const candidate of candidateLocalPaths(cycleId, repo)) {
     if (existsSync(candidate)) return readAndParse(candidate, cycleId, 'local-repo');
@@ -308,6 +304,13 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     throw new ManifestNotFoundError(
       `no cycle-${cycleId}.json found under ${join(options.repo, MANIFEST_DIRECTORY)}`,
       'local-repo',
+    );
+  }
+
+  if (options.repo && existsSync(options.repo)) {
+    throw new Error(
+      `--repo must be a directory or an "owner/name" slug, received the file "${displayPath(options.repo)}". ` +
+        'Pass a manifest file with --manifest <path> instead.',
     );
   }
 
