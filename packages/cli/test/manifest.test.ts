@@ -282,7 +282,8 @@ describe('loadManifest remote branch', () => {
     const { error, message } = await rejection(
       loadManifest({ cycleId: 3, repo: REPO, fetchImpl }),
     );
-    expect(error).not.toBeInstanceOf(ManifestNotFoundError);
+    expect(error).toBeInstanceOf(ManifestNotFoundError);
+    expect((error as ManifestNotFoundError).source).toBe('remote-repo');
     expect(message).toMatch(/could not reach GitHub.*ENOTFOUND/s);
   });
 });
