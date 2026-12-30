@@ -158,9 +158,9 @@ function readAndParse(
           : `no manifest found at ${path}: ${reason}`;
       throw new ManifestNotFoundError(message, notFoundSource);
     }
-    throw new Error(`could not read the manifest at ${path}: ${reason}`);
+    throw new Error(`could not read the manifest at ${displayPath(path)}: ${reason}`);
   }
-  return { manifest: parseOrExplain(json, path, expectedCycleId), source: resolve(path), json };
+  return { manifest: parseOrExplain(json, displayPath(path), expectedCycleId), source: resolve(path), json };
 }
 
 function parseOrExplain(json: string, source: string, expectedCycleId?: CycleId): Manifest {
@@ -197,8 +197,8 @@ function isDirectory(path: string): boolean {
   }
 }
 
-function looksLikeLocalRepo(repo: string): boolean {
-  return isDirectory(repo) || existsSync(repo);
+function displayPath(path: string): string {
+  return path.replace(/\\/g, '/');
 }
 
 function localRepoManifest(repo: string, cycleId: CycleId): LoadedManifest | null {
@@ -298,12 +298,19 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
     );
   }
 
-  if (options.repo && looksLikeLocalRepo(options.repo)) {
+  if (options.repo && isDirectory(options.repo)) {
     const found = localRepoManifest(options.repo, cycleId);
     if (found) return found;
     throw new ManifestNotFoundError(
       `no cycle-${cycleId}.json found under ${join(options.repo, MANIFEST_DIRECTORY)}`,
       'local-repo',
+    );
+  }
+
+  if (options.repo && existsSync(options.repo)) {
+    throw new Error(
+      `--repo must be a directory or an "owner/name" slug, received the file "${displayPath(options.repo)}". ` +
+        'Pass a manifest file with --manifest <path> instead.',
     );
   }
 
@@ -412,7 +419,7 @@ export async function loadManifest(options: LoadManifestOptions): Promise<Loaded
   }
 
   throw new ManifestNotFoundError(
-    `no manifest for cycle ${cycleId} found. Looked in ${candidateLocalPaths(cycleId).join(', ')}. ` +
+    `no manifest for cycle ${cycleId} found. Looked in ${candidateLocalPaths(cycleId).map(displayPath).join(', ')}. ` +
       'Pass --manifest <path>, or --repo owner/name to fetch it from the repository.',
     'local-discovery',
   );
