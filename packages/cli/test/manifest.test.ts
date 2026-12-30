@@ -282,7 +282,8 @@ describe('loadManifest remote branch', () => {
     const { error, message } = await rejection(
       loadManifest({ cycleId: 3, repo: REPO, fetchImpl }),
     );
-    expect(error).not.toBeInstanceOf(ManifestNotFoundError);
+    expect(error).toBeInstanceOf(ManifestNotFoundError);
+    expect((error as ManifestNotFoundError).source).toBe('remote-repo');
     expect(message).toMatch(/could not reach GitHub.*ENOTFOUND/s);
   });
 });
@@ -589,7 +590,7 @@ describe('loadManifest when nothing is found', () => {
       );
 
       expect(error).not.toBeInstanceOf(ManifestNotFoundError);
-      expect(message).toContain(directory);
+      expect(message).toContain(directory.replace(/\\/g, '/'));
       expect(message).toMatch(/could not read.*EISDIR/i);
     } finally {
       rmSync(directory, { recursive: true, force: true });

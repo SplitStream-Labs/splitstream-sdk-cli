@@ -25,8 +25,9 @@ import {
   type MergedPullRequest,
 } from '../contributions.js';
 import { cycleIdFromBigInt, cycleIdToJson, parseCycleIdArg } from '../cycleId.js';
-import { ManifestNotFoundError, loadManifest } from '../manifest.js';
+import { ManifestNotFoundError, loadManifest, type LoadedManifest } from '../manifest.js';
 import { heading, label, note, renderTable, warn } from '../output.js';
+import { parseStrictIntFlag } from '../parse.js';
 
 /**
  * `splitstream simulate` - a dry run that never touches the chain.
@@ -208,21 +209,11 @@ export function readAddressMap(path: string | undefined): Record<string, string>
 }
 
 function parsePositiveInt(value: string | undefined, name: string): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    throw new Error(`${name} must be a positive integer, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: name, min: 1 });
 }
 
 function parseDecimals(value: string | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 38) {
-    throw new Error(`--decimals must be an integer between 0 and 38, received "${value}"`);
-  }
-  return parsed;
+  return parseStrictIntFlag(value, { flag: '--decimals', min: 0, max: 38 });
 }
 
 function requestedRepos(flags: SimulateFlags): string[] {
@@ -248,8 +239,10 @@ function requestedRepos(flags: SimulateFlags): string[] {
  *
  * An explicit `--since` wins. Otherwise, for cycle *N* the boundary is the
  * `generatedAt` of cycle *N-1*'s manifest - the same source of truth
- * splitstream-actions uses. When that manifest is missing, no window is
- * applied and every merged PR is considered. Other manifest errors are fatal.
+ * splitstream-actions uses. Every `--repo` is searched for that manifest, in
+ * order. When none has it, no window is applied, every merged PR is
+ * considered, and a note says so; a manifest that exists but is malformed is
+ * an error.
  */
 export async function resolveSince(
   flags: SimulateFlags,
@@ -264,17 +257,17 @@ export async function resolveSince(
     return flags.since;
   }
   if (cycleId === null || BigInt(cycleId) <= 0n) return undefined;
-  try {
-    const previous = await loadManifest({
-      cycleId: cycleIdFromBigInt(BigInt(cycleId) - 1n),
-      ...(repos[0] ? { repo: repos[0] } : {}),
-      ...(flags.ref ? { gitRef: flags.ref } : {}),
-      ...(githubToken ? { githubToken } : {}),
-    });
-    return previous.manifest.generatedAt === '' ? undefined : previous.manifest.generatedAt;
-  } catch (error) {
-    if (error instanceof ManifestNotFoundError) return undefined;
-    throw error;
+
+  const previousCycleId = cycleIdFromBigInt(BigInt(cycleId) - 1n);
+  const previous = await loadPreviousManifest(previousCycleId, repos, flags.ref, githubToken);
+  if (previous === null) {
+    process.stderr.write(
+      note(
+        `No cycle ${previousCycleId} manifest found in ${repos.join(', ')}; considering every merged PR. ` +
+          'Pass --since <iso> to set the cycle window explicitly.\n',
+      ),
+    );
+    return undefined;
   }
   if (previous.manifest.generatedAt === '') {
     process.stderr.write(
@@ -299,13 +292,19 @@ export async function resolveSince(
  * @returns the first manifest found, or null when no repo has one
  */
 async function loadPreviousManifest(
-  cycleId: number,
+  cycleId: CycleId,
   repos: readonly string[],
   gitRef: string | undefined,
+  githubToken: string | undefined,
 ): Promise<LoadedManifest | null> {
   for (const repo of repos) {
     try {
-      return await loadManifest({ cycleId, repo, ...(gitRef ? { gitRef } : {}) });
+      return await loadManifest({
+        cycleId,
+        repo,
+        ...(gitRef ? { gitRef } : {}),
+        ...(githubToken ? { githubToken } : {}),
+      });
     } catch (error) {
       if (error instanceof ManifestNotFoundError) continue;
       const reason = error instanceof Error ? error.message : String(error);
@@ -327,11 +326,12 @@ async function loadPreviousManifest(
  * @param requestedCycleId - the parsed `--cycle`, or null when it was not given
  */
 export function assertManifestMatchesCycle(
-  requestedCycleId: number | null,
-  manifestCycleId: number,
+  requestedCycleId: CycleId | null,
+  manifestCycleId: CycleId,
   source: string,
 ): void {
-  if (requestedCycleId === null || requestedCycleId === manifestCycleId) return;
+  // Cycle ids are `number | bigint`; compare values, not representations.
+  if (requestedCycleId === null || BigInt(requestedCycleId) === BigInt(manifestCycleId)) return;
   throw new Error(
     `--cycle ${requestedCycleId} does not match the manifest at ${source}, which is for cycle ` +
       `${manifestCycleId}. Pass the cycle ${requestedCycleId} manifest, or drop --cycle to simulate ` +

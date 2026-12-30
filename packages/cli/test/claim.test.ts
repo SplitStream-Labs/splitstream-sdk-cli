@@ -175,20 +175,18 @@ describe('runClaim', () => {
     expect(printed).not.toContain('Run `splitstream claim --cycle');
   });
 
-  it('keeps a bigint cycle id exact through the claim flow', async () => {
+  it('rejects a cycle id beyond Number.MAX_SAFE_INTEGER', async () => {
     vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
     const large = 18_446_744_073_709_551_615n;
     const manifest = writeManifestFile({ cycleId: large });
-    const { client, built } = fakeClient();
-    const output = captureStdout();
+    const { client } = fakeClient();
 
-    await runClaim(baseFlags(manifest, { cycle: large.toString(), withdraw: false }), {
-      client,
-      confirm: async () => true,
-    });
-
-    expect(built).toEqual(['credit_claim']);
-    expect(output()).toContain(`Claim cycle ${large}`);
+    await expect(
+      runClaim(baseFlags(manifest, { cycle: large.toString(), withdraw: false }), {
+        client,
+        confirm: async () => true,
+      }),
+    ).rejects.toThrow('--cycle must be a non-negative integer');
   });
 
   it('runs withdraw as a second, separately signed transaction when asked', async () => {
@@ -476,6 +474,21 @@ describe('runClaim', () => {
     await expect(
       runClaim(baseFlags(manifest, { cycle: undefined }), { client }),
     ).rejects.toThrow(/--cycle <id> is required/);
+  });
+
+  it('rejects --cycle values parseInt would have silently truncated', async () => {
+    vi.stubEnv('SPLITSTREAM_DEV_SECRET_KEY', SECRET_A);
+    const manifest = writeManifestFile({ cycleId: 7 });
+
+    for (const bad of ['3abc', '1.9', '+7', '7.0', '-1']) {
+      const { client, built, submitted } = fakeClient();
+      await expect(
+        runClaim(baseFlags(manifest, { cycle: bad }), { client, confirm: async () => true }),
+        `--cycle ${JSON.stringify(bad)}`,
+      ).rejects.toThrow(/--cycle must be a non-negative integer/);
+      expect(built).toEqual([]);
+      expect(submitted).toEqual([]);
+    }
   });
 
   it('rejects an unknown wallet kind', async () => {
